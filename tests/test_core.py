@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from autoclean.app import _single_instance
-from autoclean.cleaners import RAMMAP_FLAGS, _clean_app_cache, _is_safe_cleanup_root, _remove_tree_contents, clean_cleaner, detect_running_app_root, find_rammap
+from autoclean.cleaners import RAMMAP_FLAGS, _clean_app_cache, _clean_recent_items, _is_safe_cleanup_root, _remove_tree_contents, clean_cleaner, detect_running_app_root, find_rammap
 from autoclean.config import DEFAULT_CONFIG, load_config, save_config
 from autoclean.logfile import append_log, ensure_log_file
 from autoclean.scheduler import is_due, next_run, parse_time
@@ -76,6 +76,16 @@ class SchedulerTests(unittest.TestCase):
 
 
 class CleanerTests(unittest.TestCase):
+    @patch("autoclean.cleaners._path_stats", side_effect=[(9, 4096, 0), (2, 512, 0)])
+    @patch("autoclean.cleaners.ctypes.windll.shell32")
+    def test_recent_items_uses_shell_api_and_preserves_pinned_items(self, shell32, _stats):
+        result = _clean_recent_items()
+        shell32.SHAddToRecentDocs.assert_called_once_with(0x00000001, None)
+        shell32.SHChangeNotify.assert_called_once()
+        self.assertEqual(result.files, 7)
+        self.assertEqual(result.bytes_freed, 3584)
+        self.assertIn("固定项目已保留", result.message)
+
     @patch("autoclean.cleaners.running_process_paths", return_value=[])
     def test_process_detection_requires_running_app(self, _running):
         root, message = detect_running_app_root("wechat_cache")

@@ -48,7 +48,7 @@ CLEANERS = [
     CleanerDefinition("windows_temp", "Windows 临时文件", r"清理 %SystemRoot%\Temp，部分文件需要管理员权限", warning="可能出现无权限项目"),
     CleanerDefinition("recycle_bin", "回收站", "清空所有驱动器的回收站", kind="system", warning="清空后无法从回收站恢复"),
     CleanerDefinition("thumbnail_cache", "缩略图缓存", "删除资源管理器缩略图缓存，系统会按需重建"),
-    CleanerDefinition("recent_items", "最近使用记录", "清理“最近使用的项目”快捷方式，不删除原文件"),
+    CleanerDefinition("recent_items", "快速访问最近记录", "清理资源管理器快速访问中的最近文件和常用项目，不删除原文件或固定项目"),
     CleanerDefinition("cleanmgr_99", "清理 C 盘", "使用 Windows 磁盘清理功能释放 C 盘空间；首次使用前需配置清理项目", kind="command"),
     CleanerDefinition("wechat_cache", "微信缓存", "清理微信 3.x/4.x 的网页、插件、缩略及临时缓存；不删除聊天记录和接收文件", kind="app_cache", warning="建议先退出微信"),
     CleanerDefinition("qq_cache", "QQ 缓存", "清理 QQ NT/经典版临时、网页和天气背景缓存；不删除聊天记录和接收文件", kind="app_cache", warning="建议先退出 QQ"),
@@ -510,6 +510,40 @@ def _clean_thumbnail_cache() -> CleanResult:
     return result
 
 
+def _clean_recent_items() -> CleanResult:
+    result = CleanResult(name="快速访问最近记录")
+    root, _ = _paths()["recent_items"]
+    before_files, before_bytes, _ = _path_stats(root)
+    if os.name != "nt":
+        result.errors.append("仅支持 Windows")
+        return result
+    try:
+        shell32 = ctypes.windll.shell32
+        shell32.SHAddToRecentDocs.argtypes = (wintypes.UINT, ctypes.c_void_p)
+        shell32.SHAddToRecentDocs.restype = None
+        # pv=NULL clears Shell usage data, including Explorer Recent/Frequent lists.
+        shell32.SHAddToRecentDocs(0x00000001, None)  # SHARD_PIDL
+
+        shell32.SHChangeNotify.argtypes = (wintypes.LONG, wintypes.UINT, ctypes.c_void_p, ctypes.c_void_p)
+        shell32.SHChangeNotify.restype = None
+        path_buffer = ctypes.create_unicode_buffer(str(root))
+        shell32.SHChangeNotify(
+            0x00001000,  # SHCNE_UPDATEDIR
+            0x0005,  # SHCNF_PATHW
+            ctypes.cast(path_buffer, ctypes.c_void_p),
+            None,
+        )
+    except (AttributeError, OSError) as exc:
+        result.errors.append(f"无法调用 Windows 快速访问清理接口：{exc}")
+        return result
+
+    after_files, after_bytes, _ = _path_stats(root)
+    result.files = max(before_files - after_files, 0)
+    result.bytes_freed = max(before_bytes - after_bytes, 0)
+    result.message = "已清除快速访问中的最近文件和常用项目，固定项目已保留"
+    return result
+
+
 def _empty_recycle_bin() -> CleanResult:
     result = CleanResult(name="回收站")
     if os.name != "nt":
@@ -579,6 +613,8 @@ def clean_cleaner(key: str, rammap_path: str = "", app_cache_roots: dict[str, st
         return _run_cleanmgr()
     if key == "thumbnail_cache":
         return _clean_thumbnail_cache()
+    if key == "recent_items":
+        return _clean_recent_items()
     definition = next(item for item in CLEANERS if item.key == key)
     root, age = _paths()[key]
     return _remove_tree_contents(root, definition.name, age)
