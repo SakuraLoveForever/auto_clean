@@ -44,7 +44,7 @@ def _record_unprocessed(result: CleanResult, path: Path, reason: str) -> None:
 
 
 CLEANERS = [
-    CleanerDefinition("user_temp", "%TEMP% 临时文件", "当前用户的应用临时文件；保留最近 10 分钟内创建或修改的内容"),
+    CleanerDefinition("user_temp", "%TEMP% 临时文件", "当前用户的应用临时文件；全部删除，不保留最近内容"),
     CleanerDefinition("windows_temp", "Windows 临时文件", r"清理 %SystemRoot%\Temp，部分文件需要管理员权限", warning="可能出现无权限项目"),
     CleanerDefinition("recycle_bin", "回收站", "清空所有驱动器的回收站", kind="system", warning="清空后无法从回收站恢复"),
     CleanerDefinition("thumbnail_cache", "缩略图缓存", "删除资源管理器缩略图缓存，系统会按需重建"),
@@ -310,7 +310,7 @@ def _paths() -> dict[str, tuple[Path, int]]:
     roaming = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming"))
     windows = Path(os.environ.get("SystemRoot", r"C:\Windows"))
     return {
-        "user_temp": (Path(os.environ.get("TEMP", local / "Temp")), 600),
+        "user_temp": (Path(os.environ.get("TEMP", local / "Temp")), 0),
         "windows_temp": (windows / "Temp", 600),
         "thumbnail_cache": (local / "Microsoft" / "Windows" / "Explorer", 0),
         "recent_items": (roaming / "Microsoft" / "Windows" / "Recent", 0),

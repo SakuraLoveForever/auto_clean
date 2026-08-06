@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from autoclean.app import _single_instance
-from autoclean.cleaners import RAMMAP_FLAGS, _clean_app_cache, _clean_recent_items, _is_safe_cleanup_root, _remove_tree_contents, clean_cleaner, detect_running_app_root, find_rammap
+from autoclean.cleaners import RAMMAP_FLAGS, _clean_app_cache, _clean_recent_items, _is_safe_cleanup_root, _paths, _remove_tree_contents, clean_cleaner, detect_running_app_root, find_rammap
 from autoclean.config import DEFAULT_CONFIG, load_config, save_config
 from autoclean.logfile import append_log, ensure_log_file
 from autoclean.scheduler import is_due, next_run, parse_time
@@ -151,6 +151,20 @@ class CleanerTests(unittest.TestCase):
         self.assertFalse(_is_safe_cleanup_root(root))
         result = _remove_tree_contents(root, "unsafe")
         self.assertTrue(result.errors)
+
+    def test_user_temp_cleans_without_retention(self):
+        self.assertEqual(_paths()["user_temp"][1], 0)
+
+    def test_cleanup_zero_retention_deletes_recent_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            new_file = root / "new.tmp"
+            new_file.write_bytes(b"new")
+            result = _remove_tree_contents(root, "test", min_age_seconds=0)
+            self.assertFalse(new_file.exists())
+            self.assertEqual(result.files, 1)
+            self.assertEqual(result.bytes_freed, 3)
+            self.assertEqual(result.skipped, 0)
 
     def test_cleanup_keeps_recent_files_and_avoids_symlink(self):
         with tempfile.TemporaryDirectory() as folder:
