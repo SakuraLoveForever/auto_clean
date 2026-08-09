@@ -34,6 +34,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "settings": {
         "start_with_windows": False,
+        "start_minimized": False,
         "hide_on_close": True,
         "notify_after_clean": True,
         "dark_mode": False,

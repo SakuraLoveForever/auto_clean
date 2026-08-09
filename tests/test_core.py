@@ -10,6 +10,7 @@ from autoclean.cleaners import RAMMAP_FLAGS, _clean_app_cache, _clean_recent_ite
 from autoclean.config import DEFAULT_CONFIG, load_config, save_config
 from autoclean.logfile import append_log, ensure_log_file
 from autoclean.scheduler import is_due, next_run, parse_time
+from autoclean.ui import AutoCleanApp
 
 
 class ConfigTests(unittest.TestCase):
@@ -25,6 +26,7 @@ class ConfigTests(unittest.TestCase):
             path.write_text(json.dumps({"settings": {"hide_on_close": False}}), encoding="utf-8")
             data = load_config(path)
             self.assertFalse(data["settings"]["hide_on_close"])
+            self.assertFalse(data["settings"]["start_minimized"])
             self.assertIn("cleaners", data)
             save_config(data, path)
             self.assertFalse(json.loads(path.read_text(encoding="utf-8"))["settings"]["hide_on_close"])
@@ -39,6 +41,25 @@ class ConfigTests(unittest.TestCase):
 
 
 class AppTests(unittest.TestCase):
+    @patch.object(AutoCleanApp, "_log")
+    @patch.object(AutoCleanApp, "_update_next_run")
+    @patch.object(AutoCleanApp, "_sync_startup")
+    @patch.object(AutoCleanApp, "_create_tray")
+    @patch.object(AutoCleanApp, "_build_ui")
+    @patch.object(AutoCleanApp, "_styles")
+    @patch("autoclean.ui.load_config")
+    def test_start_minimized_setting_hides_window_after_launch(
+        self, load_config_mock, _styles, _build_ui, _create_tray, _sync_startup, _update_next_run, _log
+    ):
+        config = json.loads(json.dumps(DEFAULT_CONFIG))
+        config["settings"]["start_minimized"] = True
+        load_config_mock.return_value = config
+        root = MagicMock()
+
+        AutoCleanApp(root)
+
+        root.after.assert_any_call(50, root.withdraw)
+
     def test_second_instance_signals_existing_app_without_dialog(self):
         kernel32 = MagicMock()
         kernel32.CreateEventW.return_value = 101
@@ -51,6 +72,17 @@ class AppTests(unittest.TestCase):
         kernel32.SetEvent.assert_called_once_with(101)
         kernel32.CloseHandle.assert_any_call(101)
         kernel32.CloseHandle.assert_any_call(202)
+
+    @patch("autoclean.ui.messagebox.askyesno")
+    def test_clean_now_starts_without_confirmation(self, askyesno):
+        app = AutoCleanApp.__new__(AutoCleanApp)
+        app._selected = MagicMock(return_value=["user_temp", "recycle_bin"])
+        app._start_clean = MagicMock()
+
+        app.clean_now()
+
+        askyesno.assert_not_called()
+        app._start_clean.assert_called_once_with(["user_temp", "recycle_bin"], False)
 
 
 class SchedulerTests(unittest.TestCase):

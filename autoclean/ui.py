@@ -45,7 +45,7 @@ class AutoCleanApp:
         self._update_next_run()
         self._log("AutoClean 已启动，配置已载入。")
         root.after(1500, self._scheduler_tick)
-        if start_hidden:
+        if start_hidden or bool(self.config["settings"].get("start_minimized", False)):
             root.after(50, root.withdraw)
 
     def _styles(self) -> None:
@@ -197,7 +197,7 @@ class AutoCleanApp:
         actions.pack(fill="x", pady=(4, 8))
         self.scan_button = ttk.Button(actions, text="扫描所选项目", style="Secondary.TButton", command=self.scan_selected)
         self.scan_button.pack(side="left")
-        self.clean_button = ttk.Button(actions, text="立即清理", style="Primary.TButton", command=self.confirm_clean)
+        self.clean_button = ttk.Button(actions, text="立即清理", style="Primary.TButton", command=self.clean_now)
         self.clean_button.pack(side="left", padx=10)
         self.progress = ttk.Progressbar(left, mode="indeterminate")
         self.progress.pack(fill="x", pady=(4, 7))
@@ -227,6 +227,8 @@ class AutoCleanApp:
         ttk.Label(right, text="程序设置", style="Section.Card.TLabel").pack(anchor="w")
         self.startup_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(right, text="开机时自动启动", variable=self.startup_var, command=self._toggle_startup).pack(anchor="w", pady=(10, 4))
+        self.start_minimized_var = tk.BooleanVar(value=bool(self.config["settings"].get("start_minimized", False)))
+        ttk.Checkbutton(right, text="启动后自动最小化到系统托盘", variable=self.start_minimized_var, command=self._save_settings).pack(anchor="w", pady=4)
         self.hide_var = tk.BooleanVar(value=bool(self.config["settings"].get("hide_on_close", True)))
         ttk.Checkbutton(right, text="关闭窗口后隐藏到系统托盘", variable=self.hide_var, command=self._save_settings).pack(anchor="w", pady=4)
         self.notify_var = tk.BooleanVar(value=bool(self.config["settings"].get("notify_after_clean", True)))
@@ -328,6 +330,7 @@ class AutoCleanApp:
             messagebox.showinfo("未检测到 RAMMap", "请下载 RAMMap 后点击“选择…”，或把 RAMMap64.exe 放在 AutoClean.exe 同目录。")
 
     def _save_settings(self) -> None:
+        self.config["settings"]["start_minimized"] = self.start_minimized_var.get()
         self.config["settings"]["hide_on_close"] = self.hide_var.get()
         self.config["settings"]["notify_after_clean"] = self.notify_var.get()
         save_config(self.config)
@@ -451,17 +454,12 @@ class AutoCleanApp:
         for item in results:
             self._log(f"扫描 {item.name}：{item.message or f'{item.files} 个文件，约 {format_bytes(item.bytes_freed)}'}")
 
-    def confirm_clean(self) -> None:
+    def clean_now(self) -> None:
         keys = self._selected()
         if not keys:
             messagebox.showinfo("没有清理项目", "请至少勾选一个清理项目。")
             return
-        names = [x.name for x in CLEANERS if x.key in keys]
-        warning = "\n\n注意：回收站清空后无法恢复。" if "recycle_bin" in keys else ""
-        if {"wechat_cache", "qq_cache"}.intersection(keys):
-            warning += "\n\n建议先退出微信和 QQ；本功能仅处理缓存目录。"
-        if messagebox.askyesno("确认清理", "将清理：\n\n• " + "\n• ".join(names) + warning + "\n\n是否继续？"):
-            self._start_clean(keys, False)
+        self._start_clean(keys, False)
 
     def _start_clean(self, keys: list[str], scheduled: bool) -> None:
         if self.busy:
@@ -542,7 +540,7 @@ class AutoCleanApp:
     def _create_tray(self) -> None:
         menu = pystray.Menu(
             pystray.MenuItem("打开 AutoClean", lambda *_: self.root.after(0, self.show_window), default=True),
-            pystray.MenuItem("立即清理", lambda *_: self.root.after(0, self.confirm_clean)),
+            pystray.MenuItem("立即清理", lambda *_: self.root.after(0, self.clean_now)),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("退出", lambda *_: self.root.after(0, self.exit_app)),
         )
