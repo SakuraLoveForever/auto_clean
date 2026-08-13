@@ -1,4 +1,5 @@
 import json
+import subprocess
 import tempfile
 import unittest
 from datetime import datetime, timedelta
@@ -6,7 +7,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from autoclean.app import _single_instance
-from autoclean.cleaners import RAMMAP_FLAGS, _clean_app_cache, _clean_recent_items, _is_safe_cleanup_root, _paths, _remove_tree_contents, clean_cleaner, detect_running_app_root, find_rammap
+from autoclean.cleaners import RAMMAP_FLAGS, _clean_app_cache, _clean_recent_items, _hidden_process_options, _is_safe_cleanup_root, _paths, _remove_tree_contents, clean_cleaner, detect_running_app_root, find_rammap
 from autoclean.config import DEFAULT_CONFIG, load_config, save_config
 from autoclean.logfile import append_log, ensure_log_file
 from autoclean.scheduler import is_due, next_run, parse_time
@@ -177,6 +178,14 @@ class CleanerTests(unittest.TestCase):
         result = clean_cleaner("rammap_standby_list", "RAMMap64.exe")
         self.assertFalse(result.errors)
         self.assertEqual(run.call_args.args[0], ["RAMMap64.exe", "-Et"])
+        self.assertEqual(run.call_args.kwargs["startupinfo"].wShowWindow, 0)
+        self.assertTrue(run.call_args.kwargs["startupinfo"].dwFlags & 1)
+
+    def test_cleanup_processes_are_hidden(self):
+        options = _hidden_process_options()
+        self.assertEqual(options["creationflags"], subprocess.CREATE_NO_WINDOW)
+        self.assertEqual(options["startupinfo"].wShowWindow, subprocess.SW_HIDE)
+        self.assertTrue(options["startupinfo"].dwFlags & subprocess.STARTF_USESHOWWINDOW)
 
     def test_cleanup_rejects_drive_or_filesystem_root(self):
         root = Path(Path.cwd().anchor)

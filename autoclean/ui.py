@@ -231,8 +231,6 @@ class AutoCleanApp:
         ttk.Checkbutton(right, text="启动后自动最小化到系统托盘", variable=self.start_minimized_var, command=self._save_settings).pack(anchor="w", pady=4)
         self.hide_var = tk.BooleanVar(value=bool(self.config["settings"].get("hide_on_close", True)))
         ttk.Checkbutton(right, text="关闭窗口后隐藏到系统托盘", variable=self.hide_var, command=self._save_settings).pack(anchor="w", pady=4)
-        self.notify_var = tk.BooleanVar(value=bool(self.config["settings"].get("notify_after_clean", True)))
-        ttk.Checkbutton(right, text="清理完成后显示系统通知", variable=self.notify_var, command=self._save_settings).pack(anchor="w", pady=4)
         self.theme_var = tk.BooleanVar(value=self.dark_mode)
         ttk.Checkbutton(right, text="深色模式", variable=self.theme_var, command=self._toggle_theme).pack(anchor="w", pady=4)
 
@@ -332,7 +330,6 @@ class AutoCleanApp:
     def _save_settings(self) -> None:
         self.config["settings"]["start_minimized"] = self.start_minimized_var.get()
         self.config["settings"]["hide_on_close"] = self.hide_var.get()
-        self.config["settings"]["notify_after_clean"] = self.notify_var.get()
         save_config(self.config)
 
     def _toggle_theme(self) -> None:
@@ -501,12 +498,6 @@ class AutoCleanApp:
         self.config["schedule"]["last_run"] = datetime.now().isoformat(timespec="seconds")
         save_config(self.config)
         self._update_next_run()
-        if self.notify_var.get() and self.tray_icon:
-            try:
-                self.tray_icon.notify(summary, "AutoClean")
-            except Exception:
-                pass
-
     def _scheduler_tick(self) -> None:
         if self.exiting:
             return

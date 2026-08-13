@@ -70,6 +70,17 @@ RAMMAP_FLAGS = {
 APP_CACHE_KEYS = {"wechat_cache", "qq_cache"}
 
 
+def _hidden_process_options() -> dict[str, object]:
+    """Start cleanup tools without showing or activating their windows."""
+    options: dict[str, object] = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+    if os.name == "nt":
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startupinfo.wShowWindow = subprocess.SW_HIDE
+        options["startupinfo"] = startupinfo
+    return options
+
+
 def running_process_paths(names: set[str]) -> list[Path]:
     if os.name != "nt":
         return []
@@ -564,8 +575,7 @@ def _run_cleanmgr() -> CleanResult:
     if not executable.exists():
         result.errors.append("未找到 Windows 磁盘清理程序")
         return result
-    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    completed = subprocess.run([str(executable), "/sagerun:99"], creationflags=creationflags, check=False)
+    completed = subprocess.run([str(executable), "/sagerun:99"], **_hidden_process_options(), check=False)
     if completed.returncode:
         result.errors.append(f"Windows 磁盘清理退出代码 {completed.returncode}")
     else:
@@ -586,7 +596,7 @@ def _run_rammap(key: str, configured_path: str = "") -> CleanResult:
     try:
         completed = subprocess.run(
             [str(executable), RAMMAP_FLAGS[key]],
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            **_hidden_process_options(),
             check=False,
             timeout=120,
         )
