@@ -81,6 +81,24 @@ def _hidden_process_options() -> dict[str, object]:
     return options
 
 
+def _run_on_hidden_desktop(command: list[str], user32: object | None = None) -> subprocess.CompletedProcess:
+    """Keep GUI cleanup tools off the user's interactive desktop."""
+    if os.name != "nt":
+        return subprocess.run(command, **_hidden_process_options(), check=False)
+    user32 = user32 or ctypes.windll.user32
+    user32.CreateDesktopW.restype = wintypes.HANDLE
+    desktop_name = f"AutoClean-{os.getpid()}-{time.time_ns()}"
+    desktop = user32.CreateDesktopW(desktop_name, None, None, 0, 0x10000000, None)
+    if not desktop:
+        raise OSError(ctypes.windll.kernel32.GetLastError(), "无法创建隐藏清理桌面")
+    try:
+        options = _hidden_process_options()
+        options["startupinfo"].lpDesktop = desktop_name
+        return subprocess.run(command, **options, check=False)
+    finally:
+        user32.CloseDesktop(desktop)
+
+
 def running_process_paths(names: set[str]) -> list[Path]:
     if os.name != "nt":
         return []
@@ -575,7 +593,11 @@ def _run_cleanmgr() -> CleanResult:
     if not executable.exists():
         result.errors.append("未找到 Windows 磁盘清理程序")
         return result
-    completed = subprocess.run([str(executable), "/sagerun:99"], **_hidden_process_options(), check=False)
+    try:
+        completed = _run_on_hidden_desktop([str(executable), "/sagerun:99"])
+    except OSError as exc:
+        result.errors.append(str(exc))
+        return result
     if completed.returncode:
         result.errors.append(f"Windows 磁盘清理退出代码 {completed.returncode}")
     else:

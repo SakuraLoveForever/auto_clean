@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from autoclean.app import _single_instance
-from autoclean.cleaners import RAMMAP_FLAGS, _clean_app_cache, _clean_recent_items, _hidden_process_options, _is_safe_cleanup_root, _paths, _remove_tree_contents, clean_cleaner, detect_running_app_root, find_rammap
+from autoclean.cleaners import RAMMAP_FLAGS, _clean_app_cache, _clean_recent_items, _hidden_process_options, _is_safe_cleanup_root, _paths, _remove_tree_contents, _run_on_hidden_desktop, clean_cleaner, detect_running_app_root, find_rammap
 from autoclean.config import DEFAULT_CONFIG, load_config, save_config
 from autoclean.logfile import append_log, ensure_log_file
 from autoclean.scheduler import is_due, next_run, parse_time
@@ -186,6 +186,16 @@ class CleanerTests(unittest.TestCase):
         self.assertEqual(options["creationflags"], subprocess.CREATE_NO_WINDOW)
         self.assertEqual(options["startupinfo"].wShowWindow, subprocess.SW_HIDE)
         self.assertTrue(options["startupinfo"].dwFlags & subprocess.STARTF_USESHOWWINDOW)
+
+    @patch("autoclean.cleaners.subprocess.run")
+    def test_gui_cleanup_runs_on_separate_desktop(self, run):
+        user32 = MagicMock()
+        user32.CreateDesktopW.return_value = 123
+        _run_on_hidden_desktop(["cleanmgr.exe", "/sagerun:99"], user32)
+        desktop_name = run.call_args.kwargs["startupinfo"].lpDesktop
+        self.assertTrue(desktop_name.startswith("AutoClean-"))
+        user32.CreateDesktopW.assert_called_once_with(desktop_name, None, None, 0, 0x10000000, None)
+        user32.CloseDesktop.assert_called_once_with(123)
 
     def test_cleanup_rejects_drive_or_filesystem_root(self):
         root = Path(Path.cwd().anchor)
