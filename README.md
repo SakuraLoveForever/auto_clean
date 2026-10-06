@@ -2,6 +2,10 @@
 
 AutoClean 是一个 Windows 定时清理工具，最终可打包为无需安装 Python 的单文件 `AutoClean.exe`。
 
+## 界面预览
+
+![AutoClean：清理项目、定时设置与运行记录](docs/images/autoclean-preview.png)
+
 ## 功能
 
 - 可单独选择 `%TEMP%`、Windows Temp、回收站、缩略图缓存、最近使用记录和 C 盘清理
