@@ -81,20 +81,90 @@ def _hidden_process_options() -> dict[str, object]:
     return options
 
 
-def _run_on_hidden_desktop(command: list[str], user32: object | None = None) -> subprocess.CompletedProcess:
+def _run_on_hidden_desktop(
+    command: list[str], user32: object | None = None, *, timeout: float | None = None,
+) -> subprocess.CompletedProcess:
     """Keep GUI cleanup tools off the user's interactive desktop."""
     if os.name != "nt":
-        return subprocess.run(command, **_hidden_process_options(), check=False)
+        return subprocess.run(command, **_hidden_process_options(), check=False, timeout=timeout)
+
+    # subprocess.STARTUPINFO ignores lpDesktop; pass the native structure instead.
+    class STARTUPINFOW(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD), ("lpReserved", wintypes.LPWSTR),
+            ("lpDesktop", wintypes.LPWSTR), ("lpTitle", wintypes.LPWSTR),
+            ("dwX", wintypes.DWORD), ("dwY", wintypes.DWORD),
+            ("dwXSize", wintypes.DWORD), ("dwYSize", wintypes.DWORD),
+            ("dwXCountChars", wintypes.DWORD), ("dwYCountChars", wintypes.DWORD),
+            ("dwFillAttribute", wintypes.DWORD), ("dwFlags", wintypes.DWORD),
+            ("wShowWindow", wintypes.WORD), ("cbReserved2", wintypes.WORD),
+            ("lpReserved2", ctypes.POINTER(wintypes.BYTE)),
+            ("hStdInput", wintypes.HANDLE), ("hStdOutput", wintypes.HANDLE),
+            ("hStdError", wintypes.HANDLE),
+        ]
+
+    class PROCESS_INFORMATION(ctypes.Structure):
+        _fields_ = [
+            ("hProcess", wintypes.HANDLE), ("hThread", wintypes.HANDLE),
+            ("dwProcessId", wintypes.DWORD), ("dwThreadId", wintypes.DWORD),
+        ]
+
     user32 = user32 or ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    user32.CreateDesktopW.argtypes = (
+        wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_void_p,
+        wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+    )
     user32.CreateDesktopW.restype = wintypes.HANDLE
+    user32.CloseDesktop.argtypes = (wintypes.HANDLE,)
+    user32.CloseDesktop.restype = wintypes.BOOL
+    kernel32.CreateProcessW.argtypes = (
+        wintypes.LPCWSTR, wintypes.LPWSTR, ctypes.c_void_p, ctypes.c_void_p,
+        wintypes.BOOL, wintypes.DWORD, ctypes.c_void_p, wintypes.LPCWSTR,
+        ctypes.POINTER(STARTUPINFOW), ctypes.POINTER(PROCESS_INFORMATION),
+    )
+    kernel32.CreateProcessW.restype = wintypes.BOOL
+    kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+    kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+    kernel32.TerminateProcess.argtypes = (wintypes.HANDLE, wintypes.UINT)
+    kernel32.TerminateProcess.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel32.CloseHandle.restype = wintypes.BOOL
     desktop_name = f"AutoClean-{os.getpid()}-{time.time_ns()}"
     desktop = user32.CreateDesktopW(desktop_name, None, None, 0, 0x10000000, None)
     if not desktop:
-        raise OSError(ctypes.windll.kernel32.GetLastError(), "无法创建隐藏清理桌面")
+        raise OSError(kernel32.GetLastError(), "无法创建隐藏清理桌面")
     try:
-        options = _hidden_process_options()
-        options["startupinfo"].lpDesktop = desktop_name
-        return subprocess.run(command, **options, check=False)
+        startupinfo = STARTUPINFOW(
+            cb=ctypes.sizeof(STARTUPINFOW), lpDesktop=desktop_name,
+            dwFlags=subprocess.STARTF_USESHOWWINDOW, wShowWindow=subprocess.SW_HIDE,
+        )
+        process = PROCESS_INFORMATION()
+        command_line = ctypes.create_unicode_buffer(subprocess.list2cmdline(command))
+        if not kernel32.CreateProcessW(
+            None, command_line, None, None, False, subprocess.CREATE_NO_WINDOW,
+            None, None, ctypes.byref(startupinfo), ctypes.byref(process),
+        ):
+            raise ctypes.WinError(kernel32.GetLastError())
+        try:
+            milliseconds = 0xFFFFFFFF if timeout is None else max(0, int(timeout * 1000))
+            status = kernel32.WaitForSingleObject(process.hProcess, milliseconds)
+            if status == 0x00000102:  # WAIT_TIMEOUT
+                if not kernel32.TerminateProcess(process.hProcess, 1):
+                    raise ctypes.WinError(kernel32.GetLastError())
+                kernel32.WaitForSingleObject(process.hProcess, 0xFFFFFFFF)
+                raise subprocess.TimeoutExpired(command, timeout)
+            if status != 0:  # WAIT_OBJECT_0
+                raise ctypes.WinError(kernel32.GetLastError())
+            exit_code = wintypes.DWORD()
+            if not kernel32.GetExitCodeProcess(process.hProcess, ctypes.byref(exit_code)):
+                raise ctypes.WinError(kernel32.GetLastError())
+            return subprocess.CompletedProcess(command, exit_code.value)
+        finally:
+            kernel32.CloseHandle(process.hThread)
+            kernel32.CloseHandle(process.hProcess)
     finally:
         user32.CloseDesktop(desktop)
 
@@ -587,14 +657,15 @@ def _empty_recycle_bin() -> CleanResult:
     return result
 
 
-def _run_cleanmgr() -> CleanResult:
+def _run_cleanmgr(hide_windows: bool = True) -> CleanResult:
     result = CleanResult(name="清理 C 盘")
     executable = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "cleanmgr.exe"
     if not executable.exists():
         result.errors.append("未找到 Windows 磁盘清理程序")
         return result
     try:
-        completed = _run_on_hidden_desktop([str(executable), "/sagerun:99"])
+        command = [str(executable), "/sagerun:99"]
+        completed = _run_on_hidden_desktop(command) if hide_windows else subprocess.run(command, check=False)
     except OSError as exc:
         result.errors.append(str(exc))
         return result
@@ -605,7 +676,7 @@ def _run_cleanmgr() -> CleanResult:
     return result
 
 
-def _run_rammap(key: str, configured_path: str = "") -> CleanResult:
+def _run_rammap(key: str, configured_path: str = "", hide_windows: bool = True) -> CleanResult:
     definition = next(item for item in CLEANERS if item.key == key)
     result = CleanResult(name=definition.name)
     executable = find_rammap(configured_path)
@@ -616,11 +687,10 @@ def _run_rammap(key: str, configured_path: str = "") -> CleanResult:
         result.errors.append("RAMMap 命令需要管理员权限，请以管理员身份运行 AutoClean")
         return result
     try:
-        completed = subprocess.run(
-            [str(executable), RAMMAP_FLAGS[key]],
-            **_hidden_process_options(),
-            check=False,
-            timeout=120,
+        command = [str(executable), RAMMAP_FLAGS[key]]
+        completed = (
+            _run_on_hidden_desktop(command, timeout=120) if hide_windows
+            else subprocess.run(command, check=False, timeout=120)
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         result.errors.append(str(exc))
@@ -632,9 +702,12 @@ def _run_rammap(key: str, configured_path: str = "") -> CleanResult:
     return result
 
 
-def clean_cleaner(key: str, rammap_path: str = "", app_cache_roots: dict[str, str] | None = None) -> CleanResult:
+def clean_cleaner(
+    key: str, rammap_path: str = "", app_cache_roots: dict[str, str] | None = None,
+    *, hide_windows: bool = True,
+) -> CleanResult:
     if key in RAMMAP_FLAGS:
-        return _run_rammap(key, rammap_path)
+        return _run_rammap(key, rammap_path, hide_windows)
     if key in APP_CACHE_KEYS:
         definition = next(item for item in CLEANERS if item.key == key)
         root = (app_cache_roots or {}).get(key, "")
@@ -642,7 +715,7 @@ def clean_cleaner(key: str, rammap_path: str = "", app_cache_roots: dict[str, st
     if key == "recycle_bin":
         return _empty_recycle_bin()
     if key == "cleanmgr_99":
-        return _run_cleanmgr()
+        return _run_cleanmgr(hide_windows)
     if key == "thumbnail_cache":
         return _clean_thumbnail_cache()
     if key == "recent_items":
@@ -657,11 +730,12 @@ def run_selected(
     progress: Callable[[str], None] | None = None,
     rammap_path: str = "",
     app_cache_roots: dict[str, str] | None = None,
+    *, hide_windows: bool = True,
 ) -> list[CleanResult]:
     results: list[CleanResult] = []
     for key in keys:
         definition = next(item for item in CLEANERS if item.key == key)
         if progress:
             progress(f"正在清理：{definition.name}")
-        results.append(clean_cleaner(key, rammap_path, app_cache_roots))
+        results.append(clean_cleaner(key, rammap_path, app_cache_roots, hide_windows=hide_windows))
     return results

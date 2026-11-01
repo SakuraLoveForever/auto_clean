@@ -231,6 +231,8 @@ class AutoCleanApp:
         ttk.Checkbutton(right, text="启动后自动最小化到系统托盘", variable=self.start_minimized_var, command=self._save_settings).pack(anchor="w", pady=4)
         self.hide_var = tk.BooleanVar(value=bool(self.config["settings"].get("hide_on_close", True)))
         ttk.Checkbutton(right, text="关闭窗口后隐藏到系统托盘", variable=self.hide_var, command=self._save_settings).pack(anchor="w", pady=4)
+        self.hide_cleanup_windows_var = tk.BooleanVar(value=bool(self.config["settings"].get("hide_cleanup_windows", True)))
+        ttk.Checkbutton(right, text="清理时后台隐藏所有弹窗", variable=self.hide_cleanup_windows_var, command=self._save_settings).pack(anchor="w", pady=4)
         self.theme_var = tk.BooleanVar(value=self.dark_mode)
         ttk.Checkbutton(right, text="深色模式", variable=self.theme_var, command=self._toggle_theme).pack(anchor="w", pady=4)
 
@@ -330,6 +332,7 @@ class AutoCleanApp:
     def _save_settings(self) -> None:
         self.config["settings"]["start_minimized"] = self.start_minimized_var.get()
         self.config["settings"]["hide_on_close"] = self.hide_var.get()
+        self.config["settings"]["hide_cleanup_windows"] = self.hide_cleanup_windows_var.get()
         save_config(self.config)
 
     def _toggle_theme(self) -> None:
@@ -463,10 +466,13 @@ class AutoCleanApp:
             return
         self._set_busy(True, "正在清理…")
         self._log("定时清理开始。" if scheduled else "手动清理开始。")
+        rammap_path = self.rammap_path_var.get()
+        app_cache_roots = self._app_cache_roots()
+        hide_windows = self.hide_cleanup_windows_var.get()
         def progress(text: str) -> None:
             self.root.after(0, lambda: self.status_label.configure(text=text))
         def worker() -> None:
-            results = run_selected(keys, progress, self.rammap_path_var.get(), self._app_cache_roots())
+            results = run_selected(keys, progress, rammap_path, app_cache_roots, hide_windows=hide_windows)
             self.root.after(0, lambda: self._clean_done(results))
         threading.Thread(target=worker, name="AutoCleanWorker", daemon=True).start()
 

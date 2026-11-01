@@ -1,6 +1,8 @@
 import json
 import subprocess
+import sys
 import tempfile
+import tkinter as tk
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -28,6 +30,7 @@ class ConfigTests(unittest.TestCase):
             data = load_config(path)
             self.assertFalse(data["settings"]["hide_on_close"])
             self.assertFalse(data["settings"]["start_minimized"])
+            self.assertTrue(data["settings"]["hide_cleanup_windows"])
             self.assertIn("cleaners", data)
             save_config(data, path)
             self.assertFalse(json.loads(path.read_text(encoding="utf-8"))["settings"]["hide_on_close"])
@@ -42,6 +45,59 @@ class ConfigTests(unittest.TestCase):
 
 
 class AppTests(unittest.TestCase):
+    def test_background_cleanup_setting_is_saved_and_restored(self):
+        interpreter = tk.Tcl()
+        app = AutoCleanApp.__new__(AutoCleanApp)
+        app.config = json.loads(json.dumps(DEFAULT_CONFIG))
+        app.start_minimized_var = tk.BooleanVar(interpreter, False)
+        app.hide_var = tk.BooleanVar(interpreter, True)
+        app.hide_cleanup_windows_var = tk.BooleanVar(interpreter, False)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            with patch("autoclean.ui.save_config", side_effect=lambda data: save_config(data, path)):
+                app._save_settings()
+            self.assertFalse(load_config(path)["settings"]["hide_cleanup_windows"])
+
+    @patch("autoclean.cleaners.subprocess.run")
+    @patch("autoclean.cleaners.is_admin", return_value=True)
+    @patch("autoclean.cleaners.find_rammap", return_value=Path("RAMMap64.exe"))
+    @patch("autoclean.cleaners.ctypes.windll.user32")
+    @patch("autoclean.cleaners.ctypes.windll.kernel32")
+    def test_manual_and_scheduled_cleanup_respect_window_setting(self, kernel32, user32, _find, _admin, run):
+        interpreter = tk.Tcl()
+        user32.CreateDesktopW.return_value = 123
+        kernel32.WaitForSingleObject.return_value = 0
+        kernel32.GetExitCodeProcess.return_value = 1
+        kernel32.CreateProcessW.return_value = 1
+        run.return_value.returncode = 0
+        app = AutoCleanApp.__new__(AutoCleanApp)
+        app.root = MagicMock()
+        app.busy = False
+        app._set_busy = MagicMock()
+        app._log = MagicMock()
+        app.rammap_path_var = tk.StringVar(interpreter, "RAMMap64.exe")
+        app._app_cache_roots = lambda: {}
+        # Only replace thread dispatch; exercise the real UI-to-process path safely.
+        with patch("autoclean.ui.threading.Thread") as thread:
+            thread.side_effect = lambda **kwargs: MagicMock(start=kwargs["target"])
+            for hidden, scheduled in ((True, False), (False, False), (True, True), (False, True)):
+                with self.subTest(hidden=hidden, scheduled=scheduled):
+                    app.hide_cleanup_windows_var = tk.BooleanVar(interpreter, hidden)
+                    run.reset_mock()
+                    kernel32.CreateProcessW.reset_mock()
+                    app._start_clean(["cleanmgr_99", "rammap_standby_list"], scheduled)
+                    if hidden:
+                        self.assertEqual(kernel32.CreateProcessW.call_count, 2)
+                        run.assert_not_called()
+                        for call in kernel32.CreateProcessW.call_args_list:
+                            self.assertTrue(call.args[-2]._obj.lpDesktop.startswith("AutoClean-"))
+                    else:
+                        kernel32.CreateProcessW.assert_not_called()
+                        self.assertEqual(run.call_count, 2)
+                        for call in run.call_args_list:
+                            self.assertNotIn("startupinfo", call.kwargs)
+                            self.assertEqual(call.kwargs.get("creationflags", 0), 0)
+
     @patch.object(AutoCleanApp, "_log")
     @patch.object(AutoCleanApp, "_update_next_run")
     @patch.object(AutoCleanApp, "_sync_startup")
@@ -170,7 +226,7 @@ class CleanerTests(unittest.TestCase):
                 self.assertIsNone(find_rammap(str(wrong)))
             self.assertEqual(find_rammap(str(right)), right.resolve())
 
-    @patch("autoclean.cleaners.subprocess.run")
+    @patch("autoclean.cleaners._run_on_hidden_desktop")
     @patch("autoclean.cleaners.is_admin", return_value=True)
     @patch("autoclean.cleaners.find_rammap", return_value=Path("RAMMap64.exe"))
     def test_rammap_action_uses_selected_flag(self, _find, _admin, run):
@@ -178,8 +234,7 @@ class CleanerTests(unittest.TestCase):
         result = clean_cleaner("rammap_standby_list", "RAMMap64.exe")
         self.assertFalse(result.errors)
         self.assertEqual(run.call_args.args[0], ["RAMMap64.exe", "-Et"])
-        self.assertEqual(run.call_args.kwargs["startupinfo"].wShowWindow, 0)
-        self.assertTrue(run.call_args.kwargs["startupinfo"].dwFlags & 1)
+        self.assertEqual(run.call_args.kwargs["timeout"], 120)
 
     def test_cleanup_processes_are_hidden(self):
         options = _hidden_process_options()
@@ -187,15 +242,44 @@ class CleanerTests(unittest.TestCase):
         self.assertEqual(options["startupinfo"].wShowWindow, subprocess.SW_HIDE)
         self.assertTrue(options["startupinfo"].dwFlags & subprocess.STARTF_USESHOWWINDOW)
 
-    @patch("autoclean.cleaners.subprocess.run")
-    def test_gui_cleanup_runs_on_separate_desktop(self, run):
+    def test_gui_cleanup_really_runs_on_separate_desktop(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "desktop.txt"
+            script = (
+                "import ctypes, sys; from pathlib import Path; from ctypes import wintypes; "
+                "user32 = ctypes.windll.user32; "
+                "user32.GetThreadDesktop.restype = wintypes.HANDLE; "
+                "user32.GetUserObjectInformationW.argtypes = "
+                "[wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p]; "
+                "name = ctypes.create_unicode_buffer(256); "
+                "desktop = user32.GetThreadDesktop(ctypes.windll.kernel32.GetCurrentThreadId()); "
+                "assert user32.GetUserObjectInformationW(desktop, 2, name, ctypes.sizeof(name), None); "
+                "Path(sys.argv[1]).write_text(name.value, encoding='utf-8')"
+            )
+            result = _run_on_hidden_desktop([sys.executable, "-c", script, str(path)])
+            self.assertEqual(result.returncode, 0)
+            self.assertTrue(path.read_text(encoding="utf-8").startswith("AutoClean-"))
+
+    @patch("autoclean.cleaners.ctypes.windll.kernel32")
+    def test_hidden_desktop_is_closed_when_cleanup_times_out(self, kernel32):
         user32 = MagicMock()
         user32.CreateDesktopW.return_value = 123
-        _run_on_hidden_desktop(["cleanmgr.exe", "/sagerun:99"], user32)
-        desktop_name = run.call_args.kwargs["startupinfo"].lpDesktop
-        self.assertTrue(desktop_name.startswith("AutoClean-"))
-        user32.CreateDesktopW.assert_called_once_with(desktop_name, None, None, 0, 0x10000000, None)
+        kernel32.CreateProcessW.return_value = 1
+        kernel32.WaitForSingleObject.side_effect = [258, 0]
+        with self.assertRaises(subprocess.TimeoutExpired):
+            _run_on_hidden_desktop(["RAMMap64.exe", "-Et"], user32, timeout=120)
+        self.assertEqual(kernel32.WaitForSingleObject.call_args_list[0].args[1], 120000)
+        kernel32.TerminateProcess.assert_called_once()
+        self.assertEqual(kernel32.CloseHandle.call_count, 2)
         user32.CloseDesktop.assert_called_once_with(123)
+
+    @patch("autoclean.cleaners.subprocess.run")
+    def test_hidden_desktop_failure_never_launches_on_foreground(self, run):
+        user32 = MagicMock()
+        user32.CreateDesktopW.return_value = 0
+        with self.assertRaises(OSError):
+            _run_on_hidden_desktop(["cleanmgr.exe", "/sagerun:99"], user32)
+        run.assert_not_called()
 
     def test_cleanup_rejects_drive_or_filesystem_root(self):
         root = Path(Path.cwd().anchor)
