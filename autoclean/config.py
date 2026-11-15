@@ -23,7 +23,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "wechat_cache": False,
         "qq_cache": False,
     },
-    "rammap": {"path": ""},
     "app_cache": {"wechat_root": "", "qq_root": ""},
     "schedule": {
         "enabled": False,

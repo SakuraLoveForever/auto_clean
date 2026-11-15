@@ -35,6 +35,19 @@ class ConfigTests(unittest.TestCase):
             save_config(data, path)
             self.assertFalse(json.loads(path.read_text(encoding="utf-8"))["settings"]["hide_on_close"])
 
+    def test_legacy_rammap_path_is_removed_when_config_is_saved(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            path.write_text(json.dumps({
+                "rammap": {"path": r"C:\OldLocation\RAMMap.exe"},
+                "cleaners": {"rammap_standby_list": True},
+            }), encoding="utf-8")
+            data = load_config(path)
+            self.assertNotIn("rammap", data)
+            self.assertTrue(data["cleaners"]["rammap_standby_list"])
+            save_config(data, path)
+            self.assertNotIn("rammap", json.loads(path.read_text(encoding="utf-8")))
+
     def test_log_file_is_created_and_appended(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "AutoClean.log"
@@ -75,7 +88,6 @@ class AppTests(unittest.TestCase):
         app.busy = False
         app._set_busy = MagicMock()
         app._log = MagicMock()
-        app.rammap_path_var = tk.StringVar(interpreter, "RAMMap64.exe")
         app._app_cache_roots = lambda: {}
         # Only replace thread dispatch; exercise the real UI-to-process path safely.
         with patch("autoclean.ui.threading.Thread") as thread:
@@ -216,22 +228,41 @@ class CleanerTests(unittest.TestCase):
             {"-Ew", "-Es", "-Em", "-Et", "-E0"},
         )
 
-    def test_find_rammap_only_accepts_rammap_executable_name(self):
+    def test_find_rammap_in_project_tools(self):
         with tempfile.TemporaryDirectory() as folder:
-            wrong = Path(folder) / "other.exe"
-            right = Path(folder) / "RAMMap64.exe"
-            wrong.touch()
-            right.touch()
-            with patch("autoclean.cleaners.shutil.which", return_value=None), patch.dict("os.environ", {"ProgramFiles": folder}):
-                self.assertIsNone(find_rammap(str(wrong)))
-            self.assertEqual(find_rammap(str(right)), right.resolve())
+            project = Path(folder)
+            tools = project / "tools"
+            tools.mkdir()
+            (project / "RAMMap.exe").touch()
+            with (
+                patch.object(sys, "frozen", False, create=True),
+                patch("autoclean.cleaners.__file__", str(project / "autoclean" / "cleaners.py")),
+                patch.dict("os.environ", {"PATH": folder, "ProgramFiles": folder}),
+            ):
+                self.assertIsNone(find_rammap())
+                alternate = tools / "RAMMap64.exe"
+                alternate.touch()
+                self.assertEqual(find_rammap(), alternate.resolve())
+                preferred = tools / "RAMMap.exe"
+                preferred.touch()
+                self.assertEqual(find_rammap(), preferred.resolve())
+
+    def test_find_rammap_in_tools_beside_packaged_executable(self):
+        with tempfile.TemporaryDirectory() as folder:
+            dist = Path(folder) / "dist"
+            tools = dist / "tools"
+            tools.mkdir(parents=True)
+            bundled = tools / "RAMMap.exe"
+            bundled.touch()
+            with patch.object(sys, "frozen", True, create=True), patch.object(sys, "executable", str(dist / "AutoClean.exe")):
+                self.assertEqual(find_rammap(), bundled.resolve())
 
     @patch("autoclean.cleaners._run_on_hidden_desktop")
     @patch("autoclean.cleaners.is_admin", return_value=True)
     @patch("autoclean.cleaners.find_rammap", return_value=Path("RAMMap64.exe"))
     def test_rammap_action_uses_selected_flag(self, _find, _admin, run):
         run.return_value.returncode = 0
-        result = clean_cleaner("rammap_standby_list", "RAMMap64.exe")
+        result = clean_cleaner("rammap_standby_list")
         self.assertFalse(result.errors)
         self.assertEqual(run.call_args.args[0], ["RAMMap64.exe", "-Et"])
         self.assertEqual(run.call_args.kwargs["timeout"], 120)

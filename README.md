@@ -22,7 +22,7 @@ AutoClean 是一个 Windows 定时清理工具，最终可打包为无需安装 
 ## 功能
 
 - 可单独选择 `%TEMP%`、Windows Temp、回收站、缩略图缓存、最近使用记录和 C 盘清理
-- RAMMap 内存清理支持分别勾选 `-Ew`、`-Es`、`-Em`、`-Et`、`-E0`，可自动检测或手动选择 RAMMap 程序
+- RAMMap 内存清理支持分别勾选 `-Ew`、`-Es`、`-Em`、`-Et`、`-E0`，自动使用 AutoClean 的 `tools` 目录里的程序
 - 微信与 QQ 缓存可分别勾选，兼容微信 3.x/4.x、QQ NT 和经典 QQ 的常见缓存目录
 - 微信/QQ目录支持自动检测、从运行中进程附近检测和手动选择，适配自定义磁盘位置
 - 支持每隔若干小时或每天固定时间自动清理
@@ -41,7 +41,7 @@ Windows Temp 中部分文件可能需要管理员权限，普通权限下无法�
 
 “日志”标签页显示运行记录，并提供“打开日志”和“日志位置”按钮。持久化日志保存在 `%LOCALAPPDATA%\AutoClean\AutoClean.log`。
 
-RAMMap 命令需要管理员权限。可将 `RAMMap64.exe` 或 `RAMMap.exe` 放到 AutoClean 同目录，也可以在“RAMMap 内存清理”标签页中选择其路径；未找到程序或权限不足时会写入运行记录。
+RAMMap 清理需要以管理员身份运行 AutoClean。AutoClean 会自动使用同级 `tools` 目录中的 `RAMMap.exe`，也支持 `RAMMap64.exe`。缺少程序或权限不足时会写入日志。直接运行源码时，使用项目根目录下的 `tools`。
 
 微信/QQ 清理仅覆盖明确的缓存和临时目录，不包含聊天数据库、接收文件、图片或视频原件。建议先退出微信和 QQ，以免部分缓存因被占用而跳过。
 
@@ -55,4 +55,4 @@ RAMMap 命令需要管理员权限。可将 `RAMMap64.exe` 或 `RAMMap.exe` 放�
 .\build.ps1
 ```
 
-输出文件为 `dist\AutoClean.exe`。
+输出文件为 `dist\AutoClean.exe`。项目 `tools` 中已有的本地 RAMMap 文件会复制到 `dist\tools`。

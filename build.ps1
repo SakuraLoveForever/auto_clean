@@ -23,4 +23,13 @@ if ($LASTEXITCODE -ne 0) {
     throw "PyInstaller failed (exit code $LASTEXITCODE)."
 }
 
+$distTools = Join-Path $projectRoot 'dist\tools'
+foreach ($name in @('RAMMap.exe', 'RAMMap64.exe', 'Eula.txt')) {
+    $tool = Join-Path $projectRoot "tools\$name"
+    if (Test-Path -LiteralPath $tool -PathType Leaf) {
+        New-Item -ItemType Directory -Path $distTools -Force | Out-Null
+        Copy-Item -LiteralPath $tool -Destination $distTools -Force
+    }
+}
+
 Write-Host "Build complete: $projectRoot\dist\AutoClean.exe"

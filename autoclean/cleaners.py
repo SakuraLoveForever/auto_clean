@@ -3,7 +3,6 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 import os
-import shutil
 import stat
 import subprocess
 import sys
@@ -66,6 +65,7 @@ RAMMAP_FLAGS = {
     "rammap_standby_list": "-Et",
     "rammap_priority0_standby": "-E0",
 }
+RAMMAP_MISSING_MESSAGE = "未在 AutoClean 的 tools 目录找到 RAMMap"
 
 APP_CACHE_KEYS = {"wechat_cache", "qq_cache"}
 
@@ -260,21 +260,13 @@ def detect_running_app_root(key: str) -> tuple[Path | None, str]:
     return None, f"已检测到{app_name}进程，但附近未找到可识别的数据目录，请手动选择"
 
 
-def find_rammap(configured: str = "") -> Path | None:
-    candidates: list[Path] = []
-    if configured:
-        candidates.append(Path(configured).expanduser())
+def find_rammap() -> Path | None:
     app_dir = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent.parent
-    for folder in (app_dir, app_dir / "tools", Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "SysinternalsSuite"):
-        candidates.extend((folder / "RAMMap64.exe", folder / "RAMMap.exe"))
-    for name in ("RAMMap64.exe", "RAMMap.exe"):
-        found = shutil.which(name)
-        if found:
-            candidates.append(Path(found))
-    for candidate in candidates:
+    for name in ("RAMMap.exe", "RAMMap64.exe"):
+        candidate = app_dir / "tools" / name
         try:
-            if candidate.name.lower() in {"rammap.exe", "rammap64.exe"} and candidate.is_file():
-                return candidate.resolve()
+            if candidate.is_file():
+                return candidate
         except OSError:
             continue
     return None
@@ -676,12 +668,12 @@ def _run_cleanmgr(hide_windows: bool = True) -> CleanResult:
     return result
 
 
-def _run_rammap(key: str, configured_path: str = "", hide_windows: bool = True) -> CleanResult:
+def _run_rammap(key: str, hide_windows: bool = True) -> CleanResult:
     definition = next(item for item in CLEANERS if item.key == key)
     result = CleanResult(name=definition.name)
-    executable = find_rammap(configured_path)
+    executable = find_rammap()
     if executable is None:
-        result.errors.append("未找到 RAMMap64.exe 或 RAMMap.exe，请在界面中选择程序路径")
+        result.errors.append(RAMMAP_MISSING_MESSAGE)
         return result
     if not is_admin():
         result.errors.append("RAMMap 命令需要管理员权限，请以管理员身份运行 AutoClean")
@@ -703,11 +695,11 @@ def _run_rammap(key: str, configured_path: str = "", hide_windows: bool = True) 
 
 
 def clean_cleaner(
-    key: str, rammap_path: str = "", app_cache_roots: dict[str, str] | None = None,
+    key: str, app_cache_roots: dict[str, str] | None = None,
     *, hide_windows: bool = True,
 ) -> CleanResult:
     if key in RAMMAP_FLAGS:
-        return _run_rammap(key, rammap_path, hide_windows)
+        return _run_rammap(key, hide_windows)
     if key in APP_CACHE_KEYS:
         definition = next(item for item in CLEANERS if item.key == key)
         root = (app_cache_roots or {}).get(key, "")
@@ -728,7 +720,6 @@ def clean_cleaner(
 def run_selected(
     keys: list[str],
     progress: Callable[[str], None] | None = None,
-    rammap_path: str = "",
     app_cache_roots: dict[str, str] | None = None,
     *, hide_windows: bool = True,
 ) -> list[CleanResult]:
@@ -737,5 +728,5 @@ def run_selected(
         definition = next(item for item in CLEANERS if item.key == key)
         if progress:
             progress(f"正在清理：{definition.name}")
-        results.append(clean_cleaner(key, rammap_path, app_cache_roots, hide_windows=hide_windows))
+        results.append(clean_cleaner(key, app_cache_roots, hide_windows=hide_windows))
     return results

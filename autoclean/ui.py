@@ -11,7 +11,7 @@ from typing import Any
 import pystray
 from PIL import Image, ImageDraw, ImageTk
 
-from .cleaners import CLEANERS, RAMMAP_FLAGS, CleanerDefinition, CleanResult, detect_running_app_root, find_rammap, format_bytes, is_admin, run_selected, scan_cleaner, validate_app_cache_root
+from .cleaners import CLEANERS, RAMMAP_MISSING_MESSAGE, CleanerDefinition, CleanResult, detect_running_app_root, find_rammap, format_bytes, is_admin, run_selected, scan_cleaner, validate_app_cache_root
 from .config import load_config, save_config
 from .logfile import append_log, ensure_log_file, log_path
 from .scheduler import is_due, next_run, parse_time
@@ -103,6 +103,8 @@ class AutoCleanApp:
         self._create_tray()
         self._sync_startup()
         self._log("AutoClean 已启动，配置已载入。")
+        rammap = find_rammap()
+        self._log(f"RAMMap 程序：{rammap}" if rammap else RAMMAP_MISSING_MESSAGE)
         root.after(1500, self._scheduler_tick)
         if start_hidden or bool(self.config["settings"].get("start_minimized", False)):
             root.after(50, root.withdraw)
@@ -235,22 +237,10 @@ class AutoCleanApp:
             ttk.Button(path_row, text="自动", style="Small.TButton", command=lambda key=item.key: self._use_auto_app_cache_root(key)).pack(side="left", padx=(4, 0))
 
     def _build_rammap_tab(self, rammap_tab: ttk.Frame) -> None:
-        configured_path = str(self.config.get("rammap", {}).get("path", ""))
-        detected_path = find_rammap(configured_path)
-        self.rammap_path_var = tk.StringVar(value=str(detected_path or configured_path))
-        if detected_path and not configured_path:
-            self.config["rammap"]["path"] = str(detected_path)
-            save_config(self.config)
-        path_row = ttk.Frame(rammap_tab, style="Card.TFrame")
-        path_row.pack(fill="x", pady=(0, 2))
-        ttk.Label(path_row, text="RAMMap 程序", style="Card.TLabel").pack(side="left", padx=(0, 4))
-        ttk.Entry(path_row, textvariable=self.rammap_path_var, state="readonly").pack(side="left", fill="x", expand=True)
-        ttk.Button(path_row, text="选择…", style="Small.TButton", command=self._browse_rammap).pack(side="left", padx=(6, 0))
-        ttk.Button(path_row, text="检测", style="Small.TButton", command=self._detect_rammap).pack(side="left", padx=(5, 0))
-        admin_text = "管理员权限：已具备" if is_admin() else "自动执行需要管理员权限"
-        self.rammap_status_label = ttk.Label(rammap_tab, text=admin_text, style="Muted.Card.TLabel")
-        self.rammap_status_label.pack(anchor="w", pady=(0, 4))
-        self._tooltips.bind(self.rammap_status_label, "请以管理员身份运行 AutoClean，以便自动执行 RAMMap 清理。")
+        status = RAMMAP_MISSING_MESSAGE
+        if find_rammap():
+            status = "RAMMap 已就绪" if is_admin() else "RAMMap 已找到，运行清理需要管理员权限"
+        ttk.Label(rammap_tab, text=status, style="Muted.Card.TLabel").pack(anchor="w", pady=(0, 4))
         for item in (entry for entry in CLEANERS if entry.kind == "rammap"):
             self._add_cleaner(rammap_tab, item)
 
@@ -369,33 +359,6 @@ class AutoCleanApp:
         save_config(self.config)
         self._log(f"{detail}：{root}")
         messagebox.showinfo("检测成功", f"已找到{app_name}数据目录：\n{root}")
-
-    def _set_rammap_path(self, path: str) -> None:
-        resolved = find_rammap(path)
-        if resolved is None:
-            messagebox.showerror("RAMMap 路径无效", "请选择 RAMMap64.exe 或 RAMMap.exe。")
-            return
-        self.rammap_path_var.set(str(resolved))
-        self.config["rammap"]["path"] = str(resolved)
-        save_config(self.config)
-        admin_text = "管理员权限：已具备" if is_admin() else "已找到 RAMMap；自动执行仍需要管理员权限"
-        self.rammap_status_label.configure(text=admin_text)
-        self._log(f"已设置 RAMMap：{resolved}")
-
-    def _browse_rammap(self) -> None:
-        selected = filedialog.askopenfilename(
-            title="选择 RAMMap 程序",
-            filetypes=[("RAMMap", "RAMMap*.exe"), ("可执行文件", "*.exe")],
-        )
-        if selected:
-            self._set_rammap_path(selected)
-
-    def _detect_rammap(self) -> None:
-        found = find_rammap(self.rammap_path_var.get())
-        if found:
-            self._set_rammap_path(str(found))
-        else:
-            messagebox.showinfo("未检测到 RAMMap", "请下载 RAMMap 后点击“选择…”，或把 RAMMap64.exe 放在 AutoClean.exe 同目录。")
 
     def _save_settings(self) -> None:
         self.config["settings"]["start_minimized"] = self.start_minimized_var.get()
@@ -528,13 +491,12 @@ class AutoCleanApp:
             return
         self._set_busy(True, "正在清理…")
         self._log("定时清理开始。" if scheduled else "手动清理开始。")
-        rammap_path = self.rammap_path_var.get()
         app_cache_roots = self._app_cache_roots()
         hide_windows = self.hide_cleanup_windows_var.get()
         def progress(text: str) -> None:
             self.root.after(0, lambda: self.status_label.configure(text=text))
         def worker() -> None:
-            results = run_selected(keys, progress, rammap_path, app_cache_roots, hide_windows=hide_windows)
+            results = run_selected(keys, progress, app_cache_roots, hide_windows=hide_windows)
             self.root.after(0, lambda: self._clean_done(results))
         threading.Thread(target=worker, name="AutoCleanWorker", daemon=True).start()
 
