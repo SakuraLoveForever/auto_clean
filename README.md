@@ -4,7 +4,20 @@ AutoClean 是一个 Windows 定时清理工具，最终可打包为无需安装 
 
 ## 界面预览
 
-![AutoClean：清理项目、定时设置与运行记录](docs/images/autoclean-preview.png)
+| 磁盘清理 | 日志 |
+| --- | --- |
+| ![磁盘清理页](docs/images/autoclean-preview.png) | ![日志页](docs/images/autoclean-logs.png) |
+
+<details>
+<summary>查看应用缓存、RAMMap 和设置</summary>
+
+| 应用缓存 | RAMMap 内存清理 |
+| --- | --- |
+| ![应用缓存页](docs/images/autoclean-app-cache.png) | ![RAMMap 内存清理页](docs/images/autoclean-rammap.png) |
+
+![设置页](docs/images/autoclean-settings.png)
+
+</details>
 
 ## 功能
 
@@ -22,7 +35,7 @@ AutoClean 是一个 Windows 定时清理工具，最终可打包为无需安装 
 
 ## 使用
 
-直接双击 `dist\AutoClean.exe`。首次使用“清理 C 盘”前，请在程序内点击“配置 C 盘清理项目”，选择 Windows 磁盘清理项目并确认。
+[下载 AutoClean.exe](https://github.com/SakuraLoveForever/auto_clean/releases/latest/download/AutoClean.exe) 后双击运行。首次使用“清理 C 盘”前，请在程序内点击“配置 C 盘清理项目”，选择 Windows 磁盘清理项目并确认。
 
 Windows Temp 中部分文件可能需要管理员权限，普通权限下无法删除的项目会被跳过，不影响其余清理。清理日志会列出未能处理项目的完整路径及原因；为避免海量日志拖慢界面，单个清理类别最多展开 100 项，并明确显示其余未展开数量。
 
