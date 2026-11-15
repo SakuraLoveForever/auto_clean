@@ -11,15 +11,80 @@ from typing import Any
 import pystray
 from PIL import Image, ImageDraw, ImageTk
 
-from .cleaners import CLEANERS, RAMMAP_FLAGS, CleanResult, detect_running_app_root, find_rammap, format_bytes, is_admin, run_selected, scan_cleaner, validate_app_cache_root
+from .cleaners import CLEANERS, RAMMAP_FLAGS, CleanerDefinition, CleanResult, detect_running_app_root, find_rammap, format_bytes, is_admin, run_selected, scan_cleaner, validate_app_cache_root
 from .config import load_config, save_config
 from .logfile import append_log, ensure_log_file, log_path
 from .scheduler import is_due, next_run, parse_time
 from .startup import is_startup_enabled, launch_cleanmgr_settings, set_startup
 
 BLUE, BLUE_DARK = "#2563eb", "#1d4ed8"
-LIGHT = {"bg": "#f4f7fb", "card": "#ffffff", "text": "#172033", "muted": "#667085", "border": "#dfe5ee", "field": "#f8fafc", "button": "#e8eefb", "small": "#eef2f7"}
 DARK = {"bg": "#111827", "card": "#1f2937", "text": "#f3f4f6", "muted": "#9ca3af", "border": "#374151", "field": "#111827", "button": "#263b65", "small": "#374151"}
+APP_CACHE_SCOPE = "仅清理可重建的缓存和临时文件。聊天数据库、接收文件、图片和视频原件会保留。运行中的应用可能锁定缓存。"
+
+
+class _Tooltips:
+    def __init__(self, root: tk.Tk) -> None:
+        self.root = root
+        self._pending: str | None = None
+        self._popup: tk.Toplevel | None = None
+        for event in ("<ButtonPress>", "<Escape>", "<<NotebookTabChanged>>"):
+            root.bind(event, self.hide, add="+")
+        for event in ("<Unmap>", "<Destroy>"):
+            root.bind(event, self._window_hidden, add="+")
+
+    def bind(self, widget: tk.Widget, text: str) -> None:
+        widget.bind("<Enter>", lambda _: self._schedule(widget, text), add="+")
+        for event in ("<Leave>", "<ButtonPress>"):
+            widget.bind(event, self.hide, add="+")
+
+    def _schedule(self, widget: tk.Widget, text: str) -> None:
+        self.hide()
+        self._pending = self.root.after(450, self._show, widget, text)
+
+    def hide(self, _event: tk.Event | None = None) -> None:
+        if self._pending is not None:
+            self.root.after_cancel(self._pending)
+            self._pending = None
+        if self._popup is not None:
+            if self._popup.winfo_exists():
+                self._popup.destroy()
+            self._popup = None
+
+    def _window_hidden(self, event: tk.Event) -> None:
+        if event.widget is self.root:
+            self.hide()
+
+    def _show(self, widget: tk.Widget, text: str) -> None:
+        self._pending = None
+        if not widget.winfo_ismapped():
+            return
+        popup = tk.Toplevel(self.root)
+        self._popup = popup
+        popup.withdraw()
+        popup.overrideredirect(True)
+        popup.transient(self.root)
+        tk.Label(
+            popup, text=text, justify="left", font=("Microsoft YaHei UI", 9),
+            bg=DARK["card"], fg=DARK["text"], highlightbackground=DARK["muted"],
+            highlightthickness=1, padx=8, pady=5,
+            wraplength=min(self.root.winfo_pixels("3.5i"), self.root.winfo_width() - 24),
+        ).pack()
+        popup.update_idletasks()
+
+        left = self.root.winfo_rootx()
+        right = left + self.root.winfo_width()
+        bottom = self.root.winfo_rooty() + self.root.winfo_height()
+        screen_top = self.root.winfo_vrooty()
+        screen_bottom = screen_top + self.root.winfo_vrootheight()
+        height = popup.winfo_reqheight()
+        x = max(left, min(widget.winfo_rootx(), right - popup.winfo_reqwidth()))
+        y = widget.winfo_rooty() + widget.winfo_height() + 4
+        above = widget.winfo_rooty() - height - 4
+        if y + height > bottom and above >= screen_top:
+            y = above
+        y = max(screen_top, min(y, screen_bottom - height))
+        popup.geometry(f"+{x}+{y}")
+        popup.deiconify()
 
 
 class AutoCleanApp:
@@ -30,26 +95,20 @@ class AutoCleanApp:
         self.busy = False
         self.exiting = False
         self.tray_icon: pystray.Icon | None = None
-        self._check_images: dict[str, tuple[ImageTk.PhotoImage, ImageTk.PhotoImage]] = {}
-        self.dark_mode = bool(self.config["settings"].get("dark_mode", False))
-        self.palette = DARK if self.dark_mode else LIGHT
         root.title("AutoClean - 定时自动清理")
-        root.geometry("900x650")
-        root.minsize(820, 600)
-        root.configure(bg=self.palette["bg"])
+        root.configure(bg=DARK["bg"])
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         self._styles()
         self._build_ui()
         self._create_tray()
         self._sync_startup()
-        self._update_next_run()
         self._log("AutoClean 已启动，配置已载入。")
         root.after(1500, self._scheduler_tick)
         if start_hidden or bool(self.config["settings"].get("start_minimized", False)):
             root.after(50, root.withdraw)
 
     def _styles(self) -> None:
-        p = self.palette
+        p = DARK
         s = ttk.Style(self.root)
         s.theme_use("clam")
         s.configure("TFrame", background=p["bg"])
@@ -57,41 +116,42 @@ class AutoCleanApp:
         s.configure("TLabel", background=p["bg"], foreground=p["text"], font=("Microsoft YaHei UI", 9))
         s.configure("Card.TLabel", background=p["card"], foreground=p["text"], font=("Microsoft YaHei UI", 9))
         s.configure("Muted.Card.TLabel", background=p["card"], foreground=p["muted"], font=("Microsoft YaHei UI", 8))
-        s.configure("Title.TLabel", background=p["bg"], foreground=p["text"], font=("Microsoft YaHei UI", 19, "bold"))
-        s.configure("Subtitle.TLabel", background=p["bg"], foreground=p["muted"], font=("Microsoft YaHei UI", 9))
+        s.configure("Muted.TLabel", foreground=p["muted"], font=("Microsoft YaHei UI", 8))
         s.configure("Section.Card.TLabel", background=p["card"], foreground=p["text"], font=("Microsoft YaHei UI", 11, "bold"))
         for name in ("TCheckbutton", "TRadiobutton"):
-            s.configure(name, background=p["card"], foreground=p["text"], font=("Microsoft YaHei UI", 9))
+            s.configure(name, background=p["card"], foreground=p["text"], font=("Microsoft YaHei UI", 9), padding=(2, 0))
             s.map(name, background=[("active", p["card"])], foreground=[("active", p["text"])])
         self._install_checkbox_indicator(s)
-        s.configure("TEntry", fieldbackground=p["field"], foreground=p["text"], insertcolor=p["text"], bordercolor=p["border"])
-        s.configure("TSpinbox", fieldbackground=p["field"], foreground=p["text"], arrowcolor=p["text"], bordercolor=p["border"])
+        s.configure("TEntry", fieldbackground=p["field"], foreground=p["text"], insertcolor=p["text"], bordercolor=p["border"], lightcolor=p["border"])
+        s.configure("TSpinbox", fieldbackground=p["field"], background=p["small"], foreground=p["text"], arrowcolor=p["text"], bordercolor=p["border"], lightcolor=p["border"])
         s.configure("TSeparator", background=p["border"])
-        s.configure("TNotebook", background=p["card"], borderwidth=0)
-        s.configure("TNotebook.Tab", background=p["small"], foreground=p["text"], padding=(12, 6), font=("Microsoft YaHei UI", 9))
-        s.map("TNotebook.Tab", background=[("selected", BLUE)], foreground=[("selected", "white")])
-        s.configure("Primary.TButton", background=BLUE, foreground="white", padding=(14, 8), font=("Microsoft YaHei UI", 9, "bold"), borderwidth=0)
-        s.map("Primary.TButton", background=[("active", BLUE_DARK), ("disabled", "#9db7ef")])
-        s.configure("Secondary.TButton", background=p["button"], foreground="#93b4ff" if self.dark_mode else BLUE_DARK, padding=(13, 8), font=("Microsoft YaHei UI", 9), borderwidth=0)
-        s.configure("Small.TButton", background=p["small"], foreground=p["text"], padding=(9, 5), font=("Microsoft YaHei UI", 8), borderwidth=0)
-        s.configure("TProgressbar", troughcolor=p["border"], background=BLUE, thickness=7)
+        s.configure("TNotebook", background=p["card"], bordercolor=p["border"], lightcolor=p["border"], darkcolor=p["border"], borderwidth=0)
+        s.configure("TNotebook.Tab", background=p["small"], foreground=p["text"], bordercolor=p["border"], lightcolor=p["border"], darkcolor=p["border"], padding=(8, 4), font=("Microsoft YaHei UI", 9))
+        s.map("TNotebook.Tab", background=[("selected", BLUE)], foreground=[("selected", "white")], lightcolor=[("selected", BLUE)])
+        s.configure("Primary.TButton", background=BLUE, foreground="white", padding=(10, 5), font=("Microsoft YaHei UI", 9, "bold"), borderwidth=0, width=0)
+        s.map("Primary.TButton", background=[("disabled", p["small"]), ("active", BLUE_DARK)], foreground=[("disabled", p["muted"])])
+        s.configure("Secondary.TButton", background=p["button"], foreground="#93b4ff", padding=(10, 5), font=("Microsoft YaHei UI", 9), borderwidth=0, width=0)
+        s.map("Secondary.TButton", background=[("disabled", p["small"]), ("active", BLUE_DARK)], foreground=[("disabled", p["muted"]), ("active", "white")])
+        s.configure("Small.TButton", background=p["small"], foreground=p["text"], padding=(6, 3), font=("Microsoft YaHei UI", 8), borderwidth=0, width=0)
+        s.map("Small.TButton", background=[("active", p["button"])])
+        s.configure("TScrollbar", background=p["small"], troughcolor=p["field"], bordercolor=p["border"], arrowcolor=p["muted"], lightcolor=p["small"], darkcolor=p["small"])
+        s.map("TScrollbar", background=[("disabled", p["field"]), ("active", p["button"])])
+        s.configure("TProgressbar", troughcolor=p["border"], background=BLUE, bordercolor=p["border"], lightcolor=BLUE, darkcolor=BLUE, thickness=5)
 
     def _install_checkbox_indicator(self, style: ttk.Style) -> None:
         """Use a filled blue box with a white tick instead of the theme's X mark."""
-        mode = "dark" if self.dark_mode else "light"
-        element = f"AutoClean.{mode}.indicator"
-        if mode not in self._check_images:
-            unchecked = Image.new("RGBA", (18, 18), (0, 0, 0, 0))
-            draw = ImageDraw.Draw(unchecked)
-            draw.rounded_rectangle((1, 1, 16, 16), radius=4, fill=self.palette["card"], outline=self.palette["border"], width=2)
-            checked = Image.new("RGBA", (18, 18), (0, 0, 0, 0))
-            draw = ImageDraw.Draw(checked)
-            draw.rounded_rectangle((1, 1, 16, 16), radius=4, fill=BLUE, outline=BLUE, width=1)
-            draw.line(((4, 9), (8, 13), (14, 5)), fill="white", width=3, joint="curve")
-            self._check_images[mode] = (ImageTk.PhotoImage(unchecked), ImageTk.PhotoImage(checked))
-        unchecked_image, checked_image = self._check_images[mode]
-        if element not in style.element_names():
-            style.element_create(element, "image", unchecked_image, ("selected", checked_image))
+        unchecked = Image.new("RGBA", (18, 18), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(unchecked)
+        draw.rounded_rectangle((1, 1, 16, 16), radius=4, fill=DARK["card"], outline=DARK["muted"], width=1)
+        checked = Image.new("RGBA", (18, 18), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(checked)
+        draw.rounded_rectangle((1, 1, 16, 16), radius=4, fill=BLUE, outline=BLUE, width=1)
+        draw.line(((4, 9), (8, 13), (14, 5)), fill="white", width=3, joint="curve")
+        unchecked_image = ImageTk.PhotoImage(unchecked, master=self.root)
+        checked_image = ImageTk.PhotoImage(checked, master=self.root)
+        self._check_images = (unchecked_image, checked_image)
+        element = "AutoClean.indicator"
+        style.element_create(element, "image", unchecked_image, ("selected", checked_image))
         style.layout(
             "TCheckbutton",
             [("Checkbutton.padding", {"sticky": "nswe", "children": [
@@ -103,152 +163,160 @@ class AutoCleanApp:
         )
 
     def _build_ui(self) -> None:
-        outer = ttk.Frame(self.root, padding=(20, 15, 20, 16))
+        self._tooltips = _Tooltips(self.root)
+        outer = ttk.Frame(self.root, padding=6)
         outer.pack(fill="both", expand=True)
-        header = ttk.Frame(outer)
-        header.pack(fill="x", pady=(0, 11))
-        titles = ttk.Frame(header)
-        titles.pack(side="left")
-        ttk.Label(titles, text="AutoClean", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(titles, text="定时清理 Windows 临时文件，清理项目由你决定", style="Subtitle.TLabel").pack(anchor="w")
-        self.next_label = ttk.Label(header, text="下次清理：未启用", style="Subtitle.TLabel")
-        self.next_label.pack(side="right", anchor="s", pady=4)
+        actions = ttk.Frame(outer)
+        actions.pack(side="bottom", fill="x", pady=(4, 0))
+        actions.columnconfigure(0, weight=1)
+        self.status_label = ttk.Label(actions, text="就绪", style="Muted.TLabel")
+        self.status_label.grid(row=0, column=0, sticky="ew", padx=(0, 5))
+        self.status_label.bind("<Configure>", lambda event: self.status_label.configure(wraplength=max(1, event.width - 8)))
+        self.progress = ttk.Progressbar(actions, mode="indeterminate", length="0.5i")
+        self.scan_button = ttk.Button(actions, text="扫描", style="Secondary.TButton", command=self.scan_selected)
+        self.scan_button.grid(row=0, column=2, padx=(0, 4))
+        self.clean_button = ttk.Button(actions, text="立即清理", style="Primary.TButton", command=self.clean_now)
+        self.clean_button.grid(row=0, column=3)
 
-        body = ttk.Frame(outer)
-        body.pack(fill="both", expand=True)
-        body.columnconfigure(0, weight=3, uniform="body")
-        body.columnconfigure(1, weight=2, uniform="body")
-        body.rowconfigure(0, weight=1)
-        left = ttk.Frame(body, style="Card.TFrame", padding=(16, 13))
-        left.grid(row=0, column=0, sticky="nsew", padx=(0, 7))
-        right = ttk.Frame(body, style="Card.TFrame", padding=(16, 13))
-        right.grid(row=0, column=1, sticky="nsew", padx=(7, 0))
+        self.clean_notebook = ttk.Notebook(outer)
+        self.clean_notebook.pack(fill="both", expand=True)
+        for title, build in (
+            ("磁盘清理", self._build_disk_tab),
+            ("应用缓存", self._build_app_cache_tab),
+            ("RAMMap 内存清理", self._build_rammap_tab),
+            ("设置", self._build_settings_tab),
+            ("日志", self._build_log_tab),
+        ):
+            page = ttk.Frame(self.clean_notebook, style="Card.TFrame", padding=5)
+            self.clean_notebook.add(page, text=title)
+            build(page)
 
-        ttk.Label(left, text="选择清理项目", style="Section.Card.TLabel").pack(anchor="w")
-        ttk.Label(left, text="勾选项同时用于手动清理和定时清理", style="Muted.Card.TLabel").pack(anchor="w", pady=(2, 8))
-        self.clean_notebook = ttk.Notebook(left)
-        self.clean_notebook.pack(fill="both", expand=True, pady=(0, 7))
-        disk_tab = ttk.Frame(self.clean_notebook, style="Card.TFrame", padding=(8, 8))
-        app_cache_tab = ttk.Frame(self.clean_notebook, style="Card.TFrame", padding=(8, 8))
-        rammap_tab = ttk.Frame(self.clean_notebook, style="Card.TFrame", padding=(8, 8))
-        self.clean_notebook.add(disk_tab, text="磁盘清理")
-        self.clean_notebook.add(app_cache_tab, text="应用缓存")
-        self.clean_notebook.add(rammap_tab, text="RAMMap 内存清理")
+        self._update_next_run()
+        self.root.update_idletasks()
+        # Keep two lines available for long completion messages.
+        actions.rowconfigure(0, minsize=self.status_label.winfo_reqheight() * 2)
+        self._minimum_width = self.root.winfo_reqwidth()
+        self.clean_notebook.bind("<<NotebookTabChanged>>", self._fit_clean_tab)
+        actions.bind("<Configure>", self._fit_clean_tab)
+        self._fit_clean_tab()
 
+    def _add_cleaner(self, page: ttk.Frame, item: CleanerDefinition, extra_help: str = "") -> ttk.Frame:
+        row = ttk.Frame(page, style="Card.TFrame")
+        row.pack(fill="x", pady=(0, 2))
+        row.columnconfigure(0, weight=1)
+        var = tk.BooleanVar(value=bool(self.config["cleaners"].get(item.key, False)))
+        self.clean_vars[item.key] = var
+        checkbox = ttk.Checkbutton(row, text=item.name, variable=var, command=self._save_cleaners)
+        checkbox.grid(row=0, column=0, sticky="w")
+        self._tooltips.bind(checkbox, "\n".join(part for part in (item.description, item.warning, extra_help) if part))
+        return row
+
+    def _build_disk_tab(self, disk_tab: ttk.Frame) -> None:
         for item in (entry for entry in CLEANERS if entry.kind not in {"rammap", "app_cache"}):
-            row = ttk.Frame(disk_tab, style="Card.TFrame")
-            row.pack(fill="x", pady=2)
-            var = tk.BooleanVar(value=bool(self.config["cleaners"].get(item.key, False)))
-            self.clean_vars[item.key] = var
-            ttk.Checkbutton(row, text=item.name, variable=var, command=self._save_cleaners).pack(anchor="w")
-            desc = item.description + (f" · {item.warning}" if item.warning else "")
-            ttk.Label(row, text=desc, style="Muted.Card.TLabel", wraplength=430, justify="left").pack(anchor="w", padx=(22, 0))
-        preset = ttk.Frame(disk_tab, style="Card.TFrame")
-        preset.pack(fill="x", pady=(7, 0))
-        ttk.Button(preset, text="配置 C 盘清理项目", style="Small.TButton", command=self._configure_cleanmgr).pack(side="left")
-        ttk.Label(preset, text="首次使用前请先选择项目", style="Muted.Card.TLabel").pack(side="left", padx=10)
+            row = self._add_cleaner(disk_tab, item)
+            if item.key == "cleanmgr_99":
+                configure = ttk.Button(row, text="配置 C 盘清理项目", style="Small.TButton", command=self._configure_cleanmgr)
+                configure.grid(row=0, column=1)
+                self._tooltips.bind(configure, "首次清理 C 盘前，请在此配置要清理的项目。")
 
-        ttk.Label(app_cache_tab, text="只清理可重建的缓存和临时文件", style="Card.TLabel").pack(anchor="w", pady=(0, 2))
-        ttk.Label(app_cache_tab, text="不会清理聊天数据库、接收文件、图片或视频原件。运行中的程序可能锁定部分缓存，建议清理前退出。", style="Muted.Card.TLabel", wraplength=430, justify="left").pack(anchor="w", pady=(0, 10))
+    def _build_app_cache_tab(self, app_cache_tab: ttk.Frame) -> None:
         self.app_root_vars: dict[str, tk.StringVar] = {}
         for item in (entry for entry in CLEANERS if entry.kind == "app_cache"):
-            row = ttk.Frame(app_cache_tab, style="Card.TFrame")
-            row.pack(fill="x", pady=4)
-            var = tk.BooleanVar(value=bool(self.config["cleaners"].get(item.key, False)))
-            self.clean_vars[item.key] = var
-            ttk.Checkbutton(row, text=item.name, variable=var, command=self._save_cleaners).pack(anchor="w")
-            desc = item.description + (f" · {item.warning}" if item.warning else "")
-            ttk.Label(row, text=desc, style="Muted.Card.TLabel", wraplength=430, justify="left").pack(anchor="w", padx=(22, 0))
+            row = self._add_cleaner(app_cache_tab, item, APP_CACHE_SCOPE)
             config_key = "wechat_root" if item.key == "wechat_cache" else "qq_root"
             root_var = tk.StringVar(value=str(self.config["app_cache"].get(config_key, "")))
             self.app_root_vars[item.key] = root_var
             path_row = ttk.Frame(row, style="Card.TFrame")
-            path_row.pack(fill="x", padx=(22, 0), pady=(3, 0))
+            path_row.grid(row=1, column=0, sticky="ew", padx=(18, 0), pady=(2, 0))
             ttk.Label(path_row, text="目录", style="Muted.Card.TLabel").pack(side="left")
-            ttk.Entry(path_row, textvariable=root_var, state="readonly").pack(side="left", fill="x", expand=True, padx=(5, 5))
+            ttk.Entry(path_row, width=14, textvariable=root_var, state="readonly").pack(side="left", fill="x", expand=True, padx=4)
             ttk.Button(path_row, text="选择…", style="Small.TButton", command=lambda key=item.key: self._browse_app_cache_root(key)).pack(side="left")
             ttk.Button(path_row, text="进程检测", style="Small.TButton", command=lambda key=item.key: self._detect_app_cache_process(key)).pack(side="left", padx=(4, 0))
             ttk.Button(path_row, text="自动", style="Small.TButton", command=lambda key=item.key: self._use_auto_app_cache_root(key)).pack(side="left", padx=(4, 0))
 
+    def _build_rammap_tab(self, rammap_tab: ttk.Frame) -> None:
         configured_path = str(self.config.get("rammap", {}).get("path", ""))
         detected_path = find_rammap(configured_path)
         self.rammap_path_var = tk.StringVar(value=str(detected_path or configured_path))
         if detected_path and not configured_path:
             self.config["rammap"]["path"] = str(detected_path)
             save_config(self.config)
-        ttk.Label(rammap_tab, text="RAMMap 程序", style="Card.TLabel").pack(anchor="w")
         path_row = ttk.Frame(rammap_tab, style="Card.TFrame")
-        path_row.pack(fill="x", pady=(3, 3))
+        path_row.pack(fill="x", pady=(0, 2))
+        ttk.Label(path_row, text="RAMMap 程序", style="Card.TLabel").pack(side="left", padx=(0, 4))
         ttk.Entry(path_row, textvariable=self.rammap_path_var, state="readonly").pack(side="left", fill="x", expand=True)
         ttk.Button(path_row, text="选择…", style="Small.TButton", command=self._browse_rammap).pack(side="left", padx=(6, 0))
         ttk.Button(path_row, text="检测", style="Small.TButton", command=self._detect_rammap).pack(side="left", padx=(5, 0))
-        admin_text = "管理员权限：已具备" if is_admin() else "需要以管理员身份运行 AutoClean 才能自动执行"
+        admin_text = "管理员权限：已具备" if is_admin() else "自动执行需要管理员权限"
         self.rammap_status_label = ttk.Label(rammap_tab, text=admin_text, style="Muted.Card.TLabel")
-        self.rammap_status_label.pack(anchor="w", pady=(0, 5))
+        self.rammap_status_label.pack(anchor="w", pady=(0, 4))
+        self._tooltips.bind(self.rammap_status_label, "请以管理员身份运行 AutoClean，以便自动执行 RAMMap 清理。")
         for item in (entry for entry in CLEANERS if entry.kind == "rammap"):
-            row = ttk.Frame(rammap_tab, style="Card.TFrame")
-            row.pack(fill="x", pady=2)
-            var = tk.BooleanVar(value=bool(self.config["cleaners"].get(item.key, False)))
-            self.clean_vars[item.key] = var
-            ttk.Checkbutton(row, text=item.name, variable=var, command=self._save_cleaners).pack(anchor="w")
-            desc = item.description + (f" · {item.warning}" if item.warning else "")
-            ttk.Label(row, text=desc, style="Muted.Card.TLabel", wraplength=430, justify="left").pack(anchor="w", padx=(22, 0))
-        actions = ttk.Frame(left, style="Card.TFrame")
-        actions.pack(fill="x", pady=(4, 8))
-        self.scan_button = ttk.Button(actions, text="扫描所选项目", style="Secondary.TButton", command=self.scan_selected)
-        self.scan_button.pack(side="left")
-        self.clean_button = ttk.Button(actions, text="立即清理", style="Primary.TButton", command=self.clean_now)
-        self.clean_button.pack(side="left", padx=10)
-        self.progress = ttk.Progressbar(left, mode="indeterminate")
-        self.progress.pack(fill="x", pady=(4, 7))
-        self.status_label = ttk.Label(left, text="就绪", style="Muted.Card.TLabel")
-        self.status_label.pack(anchor="w")
+            self._add_cleaner(rammap_tab, item)
 
-        ttk.Label(right, text="定时设置", style="Section.Card.TLabel").pack(anchor="w")
+    def _build_settings_tab(self, page: ttk.Frame) -> None:
+        heading = ttk.Frame(page, style="Card.TFrame")
+        heading.pack(fill="x", pady=(0, 2))
+        ttk.Label(heading, text="定时设置", style="Section.Card.TLabel").pack(side="left")
+        self.next_label = ttk.Label(heading, text="下次清理：未启用", style="Muted.Card.TLabel")
+        self.next_label.pack(side="right")
         schedule = self.config["schedule"]
         self.schedule_enabled = tk.BooleanVar(value=bool(schedule.get("enabled")))
-        ttk.Checkbutton(right, text="启用定时自动清理", variable=self.schedule_enabled, command=self._schedule_preview).pack(anchor="w", pady=(10, 8))
+        ttk.Checkbutton(page, text="定时清理所选项目", variable=self.schedule_enabled, command=self._schedule_preview).pack(anchor="w", pady=(0, 2))
         self.schedule_mode = tk.StringVar(value=str(schedule.get("mode", "daily")))
-        interval = ttk.Frame(right, style="Card.TFrame")
-        interval.pack(fill="x", pady=3)
-        ttk.Radiobutton(interval, text="每隔", variable=self.schedule_mode, value="interval", command=self._schedule_preview).pack(side="left")
+        times = ttk.Frame(page, style="Card.TFrame")
+        times.pack(fill="x", pady=(0, 2))
+        ttk.Radiobutton(times, text="每隔", variable=self.schedule_mode, value="interval", command=self._schedule_preview).pack(side="left")
         self.interval_hours = tk.StringVar(value=str(schedule.get("interval_hours", 24)))
-        ttk.Spinbox(interval, from_=1, to=168, width=5, textvariable=self.interval_hours).pack(side="left", padx=6)
-        ttk.Label(interval, text="小时", style="Card.TLabel").pack(side="left")
-        daily = ttk.Frame(right, style="Card.TFrame")
-        daily.pack(fill="x", pady=3)
-        ttk.Radiobutton(daily, text="每天", variable=self.schedule_mode, value="daily", command=self._schedule_preview).pack(side="left")
+        ttk.Spinbox(times, from_=1, to=168, width=4, textvariable=self.interval_hours).pack(side="left", padx=4)
+        ttk.Label(times, text="小时", style="Card.TLabel").pack(side="left", padx=(0, 12))
+        daily = ttk.Radiobutton(times, text="每天", variable=self.schedule_mode, value="daily", command=self._schedule_preview)
+        daily.pack(side="left")
         self.daily_time = tk.StringVar(value=str(schedule.get("daily_time", "03:00")))
-        ttk.Entry(daily, width=8, textvariable=self.daily_time).pack(side="left", padx=6)
-        ttk.Label(daily, text="执行（24 小时制）", style="Card.TLabel").pack(side="left")
-        ttk.Button(right, text="保存定时设置", style="Secondary.TButton", command=self.save_schedule).pack(anchor="w", pady=(10, 20))
+        time_entry = ttk.Entry(times, width=5, textvariable=self.daily_time)
+        time_entry.pack(side="left", padx=4)
+        for control in (daily, time_entry):
+            self._tooltips.bind(control, "输入 24 小时制时间，例如 21:15。")
+        ttk.Button(page, text="保存定时设置", style="Small.TButton", command=self.save_schedule).pack(anchor="w", pady=(2, 0))
 
-        ttk.Separator(right).pack(fill="x", pady=(0, 16))
-        ttk.Label(right, text="程序设置", style="Section.Card.TLabel").pack(anchor="w")
+        ttk.Separator(page).pack(fill="x", pady=5)
+        ttk.Label(page, text="程序设置", style="Section.Card.TLabel").pack(anchor="w")
+        options = ttk.Frame(page, style="Card.TFrame")
+        options.pack(fill="x", pady=(2, 0))
+        options.columnconfigure(0, weight=1)
+        options.columnconfigure(1, weight=1)
         self.startup_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(right, text="开机时自动启动", variable=self.startup_var, command=self._toggle_startup).pack(anchor="w", pady=(10, 4))
+        ttk.Checkbutton(options, text="开机时自动启动", variable=self.startup_var, command=self._toggle_startup).grid(row=0, column=0, sticky="w")
         self.start_minimized_var = tk.BooleanVar(value=bool(self.config["settings"].get("start_minimized", False)))
-        ttk.Checkbutton(right, text="启动后自动最小化到系统托盘", variable=self.start_minimized_var, command=self._save_settings).pack(anchor="w", pady=4)
+        ttk.Checkbutton(options, text="启动时隐藏到托盘", variable=self.start_minimized_var, command=self._save_settings).grid(row=1, column=0, sticky="w")
         self.hide_var = tk.BooleanVar(value=bool(self.config["settings"].get("hide_on_close", True)))
-        ttk.Checkbutton(right, text="关闭窗口后隐藏到系统托盘", variable=self.hide_var, command=self._save_settings).pack(anchor="w", pady=4)
+        ttk.Checkbutton(options, text="关闭窗口后隐藏到托盘", variable=self.hide_var, command=self._save_settings).grid(row=0, column=1, sticky="w")
         self.hide_cleanup_windows_var = tk.BooleanVar(value=bool(self.config["settings"].get("hide_cleanup_windows", True)))
-        ttk.Checkbutton(right, text="清理时后台隐藏所有弹窗", variable=self.hide_cleanup_windows_var, command=self._save_settings).pack(anchor="w", pady=4)
-        self.theme_var = tk.BooleanVar(value=self.dark_mode)
-        ttk.Checkbutton(right, text="深色模式", variable=self.theme_var, command=self._toggle_theme).pack(anchor="w", pady=4)
+        ttk.Checkbutton(options, text="清理时隐藏弹窗", variable=self.hide_cleanup_windows_var, command=self._save_settings).grid(row=1, column=1, sticky="w")
 
-        ttk.Separator(right).pack(fill="x", pady=(16, 12))
-        log_header = ttk.Frame(right, style="Card.TFrame")
-        log_header.pack(fill="x", pady=(0, 7))
-        ttk.Label(log_header, text="运行记录", style="Section.Card.TLabel").pack(side="left")
-        ttk.Button(log_header, text="日志位置", style="Small.TButton", command=self._open_log_location).pack(side="right")
-        ttk.Button(log_header, text="打开日志", style="Small.TButton", command=self._open_log_file).pack(side="right", padx=(0, 5))
-        self.log_frame = tk.Frame(right, bg=self.palette["border"], highlightthickness=1, highlightbackground=self.palette["border"])
+    def _build_log_tab(self, page: ttk.Frame) -> None:
+        log_header = ttk.Frame(page, style="Card.TFrame")
+        log_header.pack(fill="x", pady=(0, 3))
+        ttk.Button(log_header, text="打开日志", style="Small.TButton", command=self._open_log_file).pack(side="left")
+        ttk.Button(log_header, text="日志位置", style="Small.TButton", command=self._open_log_location).pack(side="left", padx=(5, 0))
+        self.log_frame = tk.Frame(page, bg=DARK["border"], highlightthickness=1, highlightbackground=DARK["border"])
         self.log_frame.pack(fill="both", expand=True)
-        self.log_text = tk.Text(self.log_frame, height=6, bg=self.palette["field"], fg=self.palette["text"], insertbackground=self.palette["text"], relief="flat", borderwidth=0, padx=8, pady=6, font=("Microsoft YaHei UI", 8), state="disabled", wrap="word")
+        self.log_text = tk.Text(self.log_frame, width=24, height=8, bg=DARK["field"], fg=DARK["text"], insertbackground=DARK["text"], relief="flat", borderwidth=0, padx=4, pady=3, font=("Microsoft YaHei UI", 8), state="disabled", wrap="word")
         scroll = ttk.Scrollbar(self.log_frame, command=self.log_text.yview)
         self.log_text.configure(yscrollcommand=scroll.set)
         self.log_text.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
+
+    def _fit_clean_tab(self, event: tk.Event | None = None) -> None:
+        at_minimum = self.root.winfo_height() <= self.root.minsize()[1]
+        active_tab = self.clean_notebook.nametowidget(self.clean_notebook.select())
+        self.clean_notebook.configure(height=active_tab.winfo_reqheight())
+        self.root.update_idletasks()
+        height = self.root.winfo_reqheight()
+        self.root.minsize(self._minimum_width, height)
+        if event is None or at_minimum:
+            width = max(self.root.winfo_width(), self._minimum_width)
+            self.root.geometry(f"{width}x{height}")
 
     def _selected(self) -> list[str]:
         return [key for key, var in self.clean_vars.items() if var.get()]
@@ -335,17 +403,6 @@ class AutoCleanApp:
         self.config["settings"]["hide_cleanup_windows"] = self.hide_cleanup_windows_var.get()
         save_config(self.config)
 
-    def _toggle_theme(self) -> None:
-        self.dark_mode = self.theme_var.get()
-        self.palette = DARK if self.dark_mode else LIGHT
-        self.config["settings"]["dark_mode"] = self.dark_mode
-        save_config(self.config)
-        self.root.configure(bg=self.palette["bg"])
-        self._styles()
-        self.log_frame.configure(bg=self.palette["border"], highlightbackground=self.palette["border"])
-        self.log_text.configure(bg=self.palette["field"], fg=self.palette["text"], insertbackground=self.palette["text"])
-        self._log("已切换为深色模式。" if self.dark_mode else "已切换为浅色模式。")
-
     def _sync_startup(self) -> None:
         actual = is_startup_enabled()
         self.startup_var.set(actual)
@@ -405,7 +462,12 @@ class AutoCleanApp:
         state = "disabled" if busy else "normal"
         self.scan_button.configure(state=state)
         self.clean_button.configure(state=state)
-        self.progress.start(12) if busy else self.progress.stop()
+        if busy:
+            self.progress.grid(row=0, column=1, padx=(0, 5))
+            self.progress.start(12)
+        else:
+            self.progress.stop()
+            self.progress.grid_remove()
         self.status_label.configure(text=status)
 
     def _log(self, text: str) -> None:

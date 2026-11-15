@@ -7,6 +7,7 @@ from pathlib import Path
 
 APP_NAME = "AutoClean"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+STARTUP_APPROVED_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
 
 
 def startup_command() -> str:
@@ -21,6 +22,19 @@ def startup_command() -> str:
     return f'"{executable}" "{entry}" --background'
 
 
+def _is_startup_disabled_by_windows() -> bool:
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, STARTUP_APPROVED_RUN_KEY) as key:
+            approval, value_type = winreg.QueryValueEx(key, APP_NAME)
+    except FileNotFoundError:
+        return False
+
+    # Windows leaves the Run command in place when the startup app is disabled.
+    return value_type == winreg.REG_BINARY and isinstance(approval, bytes) and approval[:4] == b"\x03\x00\x00\x00"
+
+
 def is_startup_enabled() -> bool:
     if os.name != "nt":
         return False
@@ -29,7 +43,7 @@ def is_startup_enabled() -> bool:
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
             value, _ = winreg.QueryValueEx(key, APP_NAME)
-        return bool(value)
+        return bool(value) and not _is_startup_disabled_by_windows()
     except OSError:
         return False
 
@@ -47,6 +61,13 @@ def set_startup(enabled: bool) -> None:
                 winreg.DeleteValue(key, APP_NAME)
             except FileNotFoundError:
                 pass
+
+    if enabled and _is_startup_disabled_by_windows():
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, STARTUP_APPROVED_RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+                winreg.DeleteValue(key, APP_NAME)
+        except FileNotFoundError:
+            pass
 
 
 def launch_cleanmgr_settings() -> None:
