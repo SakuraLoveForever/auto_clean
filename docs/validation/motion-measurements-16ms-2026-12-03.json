@@ -1,0 +1,181 @@
+{
+  "baseline": {
+    "rapid_tabs": {
+      "wall_s": 0.976,
+      "cpu_ms": 421.88,
+      "heartbeat": {
+        "median_ms": 229.73,
+        "max_ms": 390.3
+      },
+      "python_visual_callbacks": 0,
+      "native_progress_callbacks": 0,
+      "visual_intervals": null,
+      "pending_visual_jobs": null,
+      "selected_tab": 3,
+      "height": 291,
+      "minimum_height": 291
+    },
+    "busy": {
+      "wall_s": 1.003,
+      "cpu_ms": 218.75,
+      "heartbeat": {
+        "median_ms": 19.93,
+        "max_ms": 600.38
+      },
+      "python_visual_callbacks": 0,
+      "native_progress_callbacks": 11,
+      "visual_intervals": null,
+      "pending_visual_jobs": null,
+      "selected_tab": 3,
+      "height": 291,
+      "minimum_height": 291
+    },
+    "idle": {
+      "wall_s": 0.651,
+      "cpu_ms": 0.0,
+      "heartbeat": {
+        "median_ms": 30.24,
+        "max_ms": 35.01
+      },
+      "python_visual_callbacks": 0,
+      "native_progress_callbacks": 0,
+      "visual_intervals": null,
+      "pending_visual_jobs": null,
+      "selected_tab": 3,
+      "height": 291,
+      "minimum_height": 291
+    },
+    "hidden_busy": {
+      "wall_s": 0.661,
+      "cpu_ms": 0.0,
+      "heartbeat": {
+        "median_ms": 16.51,
+        "max_ms": 30.13
+      },
+      "python_visual_callbacks": 0,
+      "native_progress_callbacks": 43,
+      "visual_intervals": null,
+      "pending_visual_jobs": null,
+      "selected_tab": 3,
+      "height": 291,
+      "minimum_height": 291
+    },
+    "restored_busy": {
+      "wall_s": 0.704,
+      "cpu_ms": 125.0,
+      "heartbeat": {
+        "median_ms": 192.5,
+        "max_ms": 478.16
+      },
+      "python_visual_callbacks": 0,
+      "native_progress_callbacks": 6,
+      "visual_intervals": null,
+      "pending_visual_jobs": null,
+      "selected_tab": 3,
+      "height": 291,
+      "minimum_height": 291
+    }
+  },
+  "motion": {
+    "rapid_tabs": {
+      "wall_s": 1.036,
+      "cpu_ms": 312.5,
+      "heartbeat": {
+        "median_ms": 706.55,
+        "max_ms": 706.55
+      },
+      "python_visual_callbacks": 2,
+      "native_progress_callbacks": 0,
+      "visual_intervals": null,
+      "pending_visual_jobs": [],
+      "selected_tab": 3,
+      "height": 230,
+      "minimum_height": 311
+    },
+    "busy": {
+      "wall_s": 1.515,
+      "cpu_ms": 218.75,
+      "heartbeat": {
+        "median_ms": 281.27,
+        "max_ms": 651.81
+      },
+      "python_visual_callbacks": 6,
+      "native_progress_callbacks": 0,
+      "visual_intervals": {
+        "median_ms": 282.12,
+        "max_ms": 651.81
+      },
+      "pending_visual_jobs": [
+        "busy"
+      ],
+      "selected_tab": 3,
+      "height": 311,
+      "minimum_height": 311
+    },
+    "idle": {
+      "wall_s": 0.655,
+      "cpu_ms": 0.0,
+      "heartbeat": {
+        "median_ms": 30.68,
+        "max_ms": 42.4
+      },
+      "python_visual_callbacks": 0,
+      "native_progress_callbacks": 0,
+      "visual_intervals": null,
+      "pending_visual_jobs": [],
+      "selected_tab": 3,
+      "height": 311,
+      "minimum_height": 311
+    },
+    "hidden_busy": {
+      "wall_s": 0.655,
+      "cpu_ms": 0.0,
+      "heartbeat": {
+        "median_ms": 29.96,
+        "max_ms": 31.28
+      },
+      "python_visual_callbacks": 0,
+      "native_progress_callbacks": 0,
+      "visual_intervals": null,
+      "pending_visual_jobs": [],
+      "selected_tab": 3,
+      "height": 311,
+      "minimum_height": 311
+    },
+    "restored_busy": {
+      "wall_s": 0.706,
+      "cpu_ms": 78.12,
+      "heartbeat": {
+        "median_ms": 30.72,
+        "max_ms": 186.61
+      },
+      "python_visual_callbacks": 15,
+      "native_progress_callbacks": 0,
+      "visual_intervals": {
+        "median_ms": 30.65,
+        "max_ms": 186.62
+      },
+      "pending_visual_jobs": [
+        "busy"
+      ],
+      "selected_tab": 3,
+      "height": 311,
+      "minimum_height": 311
+    },
+    "disabled_busy": {
+      "wall_s": 0.659,
+      "cpu_ms": 0.0,
+      "heartbeat": {
+        "median_ms": 30.0,
+        "max_ms": 35.77
+      },
+      "python_visual_callbacks": 0,
+      "native_progress_callbacks": 0,
+      "visual_intervals": null,
+      "pending_visual_jobs": [],
+      "selected_tab": 3,
+      "height": 311,
+      "minimum_height": 311
+    }
+  }
+}

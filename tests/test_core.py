@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 from autoclean.app import _single_instance
 from autoclean.cleaners import RAMMAP_FLAGS, _clean_app_cache, _clean_recent_items, _hidden_process_options, _is_safe_cleanup_root, _paths, _remove_tree_contents, _run_on_hidden_desktop, clean_cleaner, detect_running_app_root, find_rammap
+from autoclean.motion import Motion
 from autoclean.config import DEFAULT_CONFIG, load_config, save_config
 from autoclean.logfile import append_log, ensure_log_file
 from autoclean.scheduler import is_due, next_run, parse_time
@@ -65,6 +66,10 @@ class AppTests(unittest.TestCase):
         app.start_minimized_var = tk.BooleanVar(interpreter, False)
         app.hide_var = tk.BooleanVar(interpreter, True)
         app.hide_cleanup_windows_var = tk.BooleanVar(interpreter, False)
+        app.animations_var = tk.BooleanVar(interpreter, True)
+        app.motion_preference_label = MagicMock()
+        app.motion = Motion(interpreter)
+        app.busy = False
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "config.json"
             with patch("autoclean.ui.save_config", side_effect=lambda data: save_config(data, path)):

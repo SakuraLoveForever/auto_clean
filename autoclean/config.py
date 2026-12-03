@@ -36,6 +36,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "start_minimized": False,
         "hide_on_close": True,
         "hide_cleanup_windows": True,
+        "boostnet_cleanup_enabled": False,
+        "animations_enabled": True,
     },
 }
 

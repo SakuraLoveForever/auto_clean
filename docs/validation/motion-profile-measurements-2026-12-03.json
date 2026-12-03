@@ -1,0 +1,107 @@
+{
+  "motion": {
+    "rapid_tabs": {
+      "wall_s": 0.852,
+      "cpu_ms": 296.88,
+      "heartbeat": {
+        "median_ms": 29.83,
+        "max_ms": 77.18
+      },
+      "python_visual_callbacks": 10,
+      "native_progress_callbacks": 0,
+      "visual_intervals": {
+        "median_ms": 62.6,
+        "max_ms": 66.35
+      },
+      "pending_visual_jobs": [],
+      "selected_tab": 3,
+      "height": 311,
+      "minimum_height": 311
+    },
+    "busy": {
+      "wall_s": 47.227,
+      "cpu_ms": 62.5,
+      "heartbeat": {
+        "median_ms": 30.11,
+        "max_ms": 46384.66
+      },
+      "python_visual_callbacks": 33,
+      "native_progress_callbacks": 0,
+      "visual_intervals": {
+        "median_ms": 30.23,
+        "max_ms": 46388.95
+      },
+      "pending_visual_jobs": [
+        "busy"
+      ],
+      "selected_tab": 3,
+      "height": 311,
+      "minimum_height": 311
+    },
+    "idle": {
+      "wall_s": 0.664,
+      "cpu_ms": 31.25,
+      "heartbeat": {
+        "median_ms": 29.62,
+        "max_ms": 31.59
+      },
+      "python_visual_callbacks": 0,
+      "native_progress_callbacks": 0,
+      "visual_intervals": null,
+      "pending_visual_jobs": [],
+      "selected_tab": 3,
+      "height": 311,
+      "minimum_height": 311
+    },
+    "hidden_busy": {
+      "wall_s": 0.651,
+      "cpu_ms": 0.0,
+      "heartbeat": {
+        "median_ms": 29.79,
+        "max_ms": 40.48
+      },
+      "python_visual_callbacks": 0,
+      "native_progress_callbacks": 0,
+      "visual_intervals": null,
+      "pending_visual_jobs": [],
+      "selected_tab": 3,
+      "height": 311,
+      "minimum_height": 311
+    },
+    "restored_busy": {
+      "wall_s": 0.714,
+      "cpu_ms": 62.5,
+      "heartbeat": {
+        "median_ms": 30.26,
+        "max_ms": 106.03
+      },
+      "python_visual_callbacks": 22,
+      "native_progress_callbacks": 0,
+      "visual_intervals": {
+        "median_ms": 30.59,
+        "max_ms": 88.37
+      },
+      "pending_visual_jobs": [
+        "busy"
+      ],
+      "selected_tab": 3,
+      "height": 311,
+      "minimum_height": 311
+    },
+    "disabled_busy": {
+      "wall_s": 0.671,
+      "cpu_ms": 15.62,
+      "heartbeat": {
+        "median_ms": 30.74,
+        "max_ms": 41.17
+      },
+      "python_visual_callbacks": 0,
+      "native_progress_callbacks": 0,
+      "visual_intervals": null,
+      "pending_visual_jobs": [],
+      "selected_tab": 3,
+      "height": 311,
+      "minimum_height": 311
+    }
+  }
+}

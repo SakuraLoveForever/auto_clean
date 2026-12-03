@@ -1,0 +1,32 @@
+{
+  "timers": {
+    "8": {
+      "callbacks": 40,
+      "interval_median_ms": 15.422,
+      "interval_max_ms": 21.583,
+      "callback_cost_median_ms": 0.053,
+      "callback_cost_max_ms": 0.129
+    },
+    "10": {
+      "callbacks": 40,
+      "interval_median_ms": 15.678,
+      "interval_max_ms": 16.636,
+      "callback_cost_median_ms": 0.053,
+      "callback_cost_max_ms": 0.114
+    },
+    "12": {
+      "callbacks": 40,
+      "interval_median_ms": 15.477,
+      "interval_max_ms": 15099.884,
+      "callback_cost_median_ms": 0.081,
+      "callback_cost_max_ms": 0.221
+    },
+    "16": {
+      "callbacks": 40,
+      "interval_median_ms": 17.048,
+      "interval_max_ms": 30.94,
+      "callback_cost_median_ms": 0.091,
+      "callback_cost_max_ms": 0.212
+    }
+  }
+}

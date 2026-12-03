@@ -11,8 +11,10 @@ from typing import Any
 import pystray
 from PIL import Image, ImageDraw, ImageTk
 
+from .boostnet_cleanup import CleanupResult as BoostNetCleanupResult, clean_stalled_duplicates
 from .cleaners import CLEANERS, RAMMAP_MISSING_MESSAGE, CleanerDefinition, CleanResult, detect_running_app_root, find_rammap, format_bytes, is_admin, run_selected, scan_cleaner, validate_app_cache_root
 from .config import load_config, save_config
+from .motion import Motion, blend, system_animations_enabled
 from .logfile import append_log, ensure_log_file, log_path
 from .scheduler import is_due, next_run, parse_time
 from .startup import is_startup_enabled, launch_cleanmgr_settings, set_startup
@@ -94,12 +96,25 @@ class AutoCleanApp:
         self.clean_vars: dict[str, tk.BooleanVar] = {}
         self.busy = False
         self.exiting = False
+        self._boostnet_check: threading.Event | None = None
         self.tray_icon: pystray.Icon | None = None
         root.title("AutoClean - 定时自动清理")
         root.configure(bg=DARK["bg"])
         root.protocol("WM_DELETE_WINDOW", self.on_close)
+        self._system_motion_enabled = system_animations_enabled()
+        self.motion = Motion(root, bool(self.config["settings"].get("animations_enabled", True)) and self._system_motion_enabled)
+        self._height_target: int | None = None
+        self._auto_height = True
+        self._height_requested_size: tuple[int, int] | None = None
+        self._marker_bounds = (0.0, 0.0)
+        self._marker_target = None
         self._styles()
         self._build_ui()
+        self._install_button_motion(root)
+        root.bind("<Configure>", self._height_configured, add="+")
+        root.bind("<Unmap>", self._motion_visibility, add="+")
+        root.bind("<Map>", self._motion_visibility, add="+")
+        root.bind("<Destroy>", self._motion_destroy, add="+")
         self._create_tray()
         self._sync_startup()
         self._log("AutoClean 已启动，配置已载入。")
@@ -174,7 +189,11 @@ class AutoCleanApp:
         self.status_label = ttk.Label(actions, text="就绪", style="Muted.TLabel")
         self.status_label.grid(row=0, column=0, sticky="ew", padx=(0, 5))
         self.status_label.bind("<Configure>", lambda event: self.status_label.configure(wraplength=max(1, event.width - 8)))
-        self.progress = ttk.Progressbar(actions, mode="indeterminate", length="0.5i")
+        self.progress = tk.Canvas(actions, width=44, height=5, bg=DARK["border"], highlightthickness=0)
+        self._progress_bands = [
+            self.progress.create_rectangle(0, 0, 4, 5, fill=blend(DARK["border"], "#93c5fd", strength), outline="")
+            for strength in (.15, .4, .7, 1, .7, .4, .15)
+        ]
         self.scan_button = ttk.Button(actions, text="扫描", style="Secondary.TButton", command=self.scan_selected)
         self.scan_button.grid(row=0, column=2, padx=(0, 4))
         self.clean_button = ttk.Button(actions, text="立即清理", style="Primary.TButton", command=self.clean_now)
@@ -182,6 +201,8 @@ class AutoCleanApp:
 
         self.clean_notebook = ttk.Notebook(outer)
         self.clean_notebook.pack(fill="both", expand=True)
+        self.nav_marker = tk.Frame(self.clean_notebook, bg="#60a5fa", height=2)
+        self.clean_notebook.bind("<Configure>", self._move_nav_marker, add="+")
         for title, build in (
             ("磁盘清理", self._build_disk_tab),
             ("应用缓存", self._build_app_cache_tab),
@@ -199,8 +220,8 @@ class AutoCleanApp:
         actions.rowconfigure(0, minsize=self.status_label.winfo_reqheight() * 2)
         self._minimum_width = self.root.winfo_reqwidth()
         self.clean_notebook.bind("<<NotebookTabChanged>>", self._fit_clean_tab)
-        actions.bind("<Configure>", self._fit_clean_tab)
         self._fit_clean_tab()
+        self._move_nav_marker()
 
     def _add_cleaner(self, page: ttk.Frame, item: CleanerDefinition, extra_help: str = "") -> ttk.Frame:
         row = ttk.Frame(page, style="Card.TFrame")
@@ -283,6 +304,20 @@ class AutoCleanApp:
         ttk.Checkbutton(options, text="关闭窗口后隐藏到托盘", variable=self.hide_var, command=self._save_settings).grid(row=0, column=1, sticky="w")
         self.hide_cleanup_windows_var = tk.BooleanVar(value=bool(self.config["settings"].get("hide_cleanup_windows", True)))
         ttk.Checkbutton(options, text="清理时隐藏弹窗", variable=self.hide_cleanup_windows_var, command=self._save_settings).grid(row=1, column=1, sticky="w")
+        self.boostnet_cleanup_var = tk.BooleanVar(value=self.config["settings"].get("boostnet_cleanup_enabled") is True)
+        boostnet_cleanup = ttk.Checkbutton(
+            options, text="自动清理 BoostNet 异常副本", variable=self.boostnet_cleanup_var,
+            command=self._save_boostnet_setting,
+        )
+        boostnet_cleanup.grid(row=2, column=0, columnspan=2, sticky="w")
+        self._tooltips.bind(boostnet_cleanup, "每 30 秒后台检查。仅处理已进入退出状态且持续占用 CPU 的 BoostNet 副本。")
+        self.animations_var = tk.BooleanVar(value=bool(self.config["settings"].get("animations_enabled", True)))
+        animations = ttk.Checkbutton(options, text="启用界面动效", variable=self.animations_var, command=self._save_settings)
+        animations.grid(row=3, column=0, sticky="w")
+        self.motion_preference_label = ttk.Label(options, style="Muted.Card.TLabel")
+        self.motion_preference_label.grid(row=3, column=1, sticky="w")
+        self._update_motion_preference()
+        self._tooltips.bind(animations, "同时遵循 Windows 的客户区动画设置。关闭后仍显示静态操作状态。")
 
     def _build_log_tab(self, page: ttk.Frame) -> None:
         log_header = ttk.Frame(page, style="Card.TFrame")
@@ -298,15 +333,132 @@ class AutoCleanApp:
         scroll.pack(side="right", fill="y")
 
     def _fit_clean_tab(self, event: tk.Event | None = None) -> None:
-        at_minimum = self.root.winfo_height() <= self.root.minsize()[1]
+        old_minimum = self.root.minsize()[1]
+        auto_fit = self._auto_height and (event is None or self.root.winfo_height() <= old_minimum + 2 or "height" in self.motion.jobs)
         active_tab = self.clean_notebook.nametowidget(self.clean_notebook.select())
         self.clean_notebook.configure(height=active_tab.winfo_reqheight())
         self.root.update_idletasks()
         height = self.root.winfo_reqheight()
-        self.root.minsize(self._minimum_width, height)
-        if event is None or at_minimum:
+        self._move_nav_marker()
+        if height == self._height_target:
+            return
+        self._height_target = height
+        self.motion.cancel("height")
+        if not auto_fit:
+            self.root.minsize(self._minimum_width, height)
+            return
+        start = self.root.winfo_height()
+        self.root.minsize(self._minimum_width, min(start, height))
+
+        def resize(progress: float) -> None:
             width = max(self.root.winfo_width(), self._minimum_width)
-            self.root.geometry(f"{width}x{height}")
+            frame_height = round(start + (height - start) * progress)
+            self._height_requested_size = (width, frame_height)
+            self.root.geometry(f"{width}x{frame_height}")
+            if progress == 1:
+                self.root.minsize(self._minimum_width, height)
+
+        self.motion.animate("height", 200 if event is not None else 1, resize)
+
+    def _height_configured(self, event: tk.Event) -> None:
+        if event.widget is self.root and "height" in self.motion.jobs:
+            # Configure notifications may describe an older queued geometry.
+            actual_size = (self.root.winfo_width(), self.root.winfo_height())
+            if actual_size != self._height_requested_size:
+                # A native/user resize takes ownership; subsequent tabs keep that size.
+                self._take_height_control()
+
+    def _take_height_control(self) -> None:
+        self.motion.cancel("height")
+        self._auto_height = False
+        self.root.minsize(self._minimum_width, self._height_target)
+
+    def _move_nav_marker(self, event: tk.Event | None = None) -> None:
+        selected = self.clean_notebook.index("current")
+        edges = []
+        # Use native tab hit-testing so fonts, DPI and tab padding stay authoritative.
+        for x in range(0, self.clean_notebook.winfo_width(), 2):
+            try:
+                if self.clean_notebook.index(f"@{x},8") == selected:
+                    edges.append(x)
+            except tk.TclError:
+                pass
+        if not edges:
+            return
+        left, right = float(edges[0] + 4), float(edges[-1] - 2)
+        start_left, start_right = self._marker_bounds
+        if (left, right) == self._marker_target:
+            return
+        self._marker_target = (left, right)
+        tab_height = self.clean_notebook.nametowidget(self.clean_notebook.select()).winfo_y()
+
+        def draw(progress: float) -> None:
+            a = start_left + (left - start_left) * progress
+            b = start_right + (right - start_right) * progress
+            self._marker_bounds = (a, b)
+            self.nav_marker.place(x=round(a), y=max(1, tab_height - 3), width=max(1, round(b - a)), height=2)
+            self.nav_marker.lift()
+
+        self.motion.animate("navigation", 200, draw)
+
+    def _install_button_motion(self, parent: tk.Widget) -> None:
+        style = ttk.Style(self.root)
+        for widget in parent.winfo_children():
+            if isinstance(widget, ttk.Button):
+                base = widget.cget("style") or "TButton"
+                name = f"Motion{str(widget)}.{base}"
+                normal = style.lookup(base, "background")
+                hover = "#3b82f6" if base == "Primary.TButton" else "#36568a"
+                colors = [normal]
+                style.configure(name, background=normal, focuscolor="#93c5fd", focusthickness=1)
+                style.map(name, background=[("disabled", DARK["small"])], foreground=[("disabled", DARK["muted"])])
+                widget.configure(style=name)
+
+                def change(event=None, button=widget, style_name=name, current=colors, rest=normal, hot=hover):
+                    target = rest
+                    if not button.instate(["disabled"]):
+                        target = BLUE_DARK if button.instate(["pressed"]) else hot if button.instate(["active"]) else rest
+                    start = current[0]
+                    if start == target:
+                        self.motion.cancel(f"button:{button}")
+                        return
+
+                    def draw(progress):
+                        current[0] = blend(start, target, progress)
+                        style.configure(style_name, background=current[0])
+
+                    self.motion.animate(f"button:{button}", 80 if button.instate(["pressed"]) else 120, draw)
+
+                # Run after native class state updates; never replace native bindings.
+                tag = f"Motion:{widget}"
+                widget.bindtags((*widget.bindtags(), tag))
+                for event in ("<Enter>", "<Leave>", "<ButtonPress-1>", "<ButtonRelease-1>", "<FocusIn>", "<FocusOut>", "<KeyPress-space>", "<KeyRelease-space>"):
+                    widget.bind_class(tag, event, change)
+            self._install_button_motion(widget)
+
+    def _busy_motion(self) -> None:
+        self.motion.cancel("busy")
+        if not self.busy:
+            return
+        def draw(progress: float) -> None:
+            x = -28 + progress * 72
+            for index, item in enumerate(self._progress_bands):
+                left = x + index * 4
+                self.progress.coords(item, left, 0, left + 4, 5)
+        if self.motion.active:
+            self.motion.animate("busy", 1000, draw, repeat=True)
+        else:
+            draw(.5)
+
+    def _motion_visibility(self, event: tk.Event) -> None:
+        if event.widget is self.root:
+            visible = self.root.winfo_ismapped() and self.root.state() != "iconic"
+            self.motion.set_visible(bool(visible))
+            self._busy_motion()
+
+    def _motion_destroy(self, event: tk.Event) -> None:
+        if event.widget is self.root:
+            self.motion.close()
 
     def _selected(self) -> list[str]:
         return [key for key, var in self.clean_vars.items() if var.get()]
@@ -364,6 +516,21 @@ class AutoCleanApp:
         self.config["settings"]["start_minimized"] = self.start_minimized_var.get()
         self.config["settings"]["hide_on_close"] = self.hide_var.get()
         self.config["settings"]["hide_cleanup_windows"] = self.hide_cleanup_windows_var.get()
+        self.config["settings"]["animations_enabled"] = self.animations_var.get()
+        self._update_motion_preference()
+        save_config(self.config)
+
+    def _update_motion_preference(self) -> None:
+        self._system_motion_enabled = system_animations_enabled()
+        self.motion_preference_label.configure(text="跟随 Windows 动画设置" if self._system_motion_enabled else "系统动画已关闭")
+        self.motion.set_enabled(self.animations_var.get() and self._system_motion_enabled)
+        self._busy_motion()
+
+    def _save_boostnet_setting(self) -> None:
+        boostnet_enabled = self.boostnet_cleanup_var.get()
+        self.config["settings"]["boostnet_cleanup_enabled"] = boostnet_enabled
+        if not boostnet_enabled and self._boostnet_check is not None:
+            self._boostnet_check.set()
         save_config(self.config)
 
     def _sync_startup(self) -> None:
@@ -427,11 +594,13 @@ class AutoCleanApp:
         self.clean_button.configure(state=state)
         if busy:
             self.progress.grid(row=0, column=1, padx=(0, 5))
-            self.progress.start(12)
         else:
-            self.progress.stop()
             self.progress.grid_remove()
-        self.status_label.configure(text=status)
+        self._busy_motion()
+        self.motion.cancel("completion")
+        self.status_label.configure(text=status, foreground=DARK["muted"])
+        if not busy and status != "就绪":
+            self.motion.animate("completion", 360, lambda progress: self.status_label.configure(foreground=blend("#93c5fd", DARK["muted"], progress)))
 
     def _log(self, text: str) -> None:
         timestamp = datetime.now()
@@ -528,9 +697,34 @@ class AutoCleanApp:
         self.config["schedule"]["last_run"] = datetime.now().isoformat(timespec="seconds")
         save_config(self.config)
         self._update_next_run()
+
+    def _start_boostnet_check(self) -> None:
+        if self._boostnet_check is not None or self.config["settings"].get("boostnet_cleanup_enabled") is not True:
+            return
+        cancel = threading.Event()
+        self._boostnet_check = cancel
+
+        def worker() -> None:
+            result = clean_stalled_duplicates(cancel)
+            if not self.exiting:
+                try:
+                    self.root.after(0, self._boostnet_check_done, result)
+                except (RuntimeError, tk.TclError):
+                    pass
+
+        threading.Thread(target=worker, name="AutoCleanBoostNet", daemon=True).start()
+
+    def _boostnet_check_done(self, result: BoostNetCleanupResult) -> None:
+        self._boostnet_check = None
+        for pid in result.stopped:
+            self._log(f"已结束 BoostNet 异常副本 PID {pid}。")
+        for error in result.errors:
+            self._log(f"BoostNet 异常副本清理：{error}")
+
     def _scheduler_tick(self) -> None:
         if self.exiting:
             return
+        self._start_boostnet_check()
         try:
             due = is_due(self.config["schedule"])
         except ValueError as exc:
@@ -569,6 +763,7 @@ class AutoCleanApp:
         self.tray_icon.run_detached()
 
     def show_window(self) -> None:
+        self._update_motion_preference()
         self.root.deiconify()
         self.root.state("normal")
         self.root.lift()
@@ -586,6 +781,9 @@ class AutoCleanApp:
 
     def exit_app(self) -> None:
         self.exiting = True
+        self.motion.close()
+        if self._boostnet_check is not None:
+            self._boostnet_check.set()
         if self.tray_icon:
             try:
                 self.tray_icon.stop()
