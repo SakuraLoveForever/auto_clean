@@ -49,6 +49,7 @@ CLEANERS = [
     CleanerDefinition("thumbnail_cache", "缩略图缓存", "删除资源管理器缩略图缓存，系统会按需重建"),
     CleanerDefinition("recent_items", "快速访问最近记录", "清理资源管理器快速访问中的最近文件和常用项目，不删除原文件或固定项目"),
     CleanerDefinition("cleanmgr_99", "清理 C 盘", "使用 Windows 磁盘清理功能释放 C 盘空间；首次使用前需配置清理项目", kind="command"),
+    CleanerDefinition("disable_hibernation", "关闭 Windows 休眠", "执行 powercfg /h off，关闭休眠并释放休眠文件占用", kind="command", warning="需要管理员权限；同时停用快速启动和混合睡眠"),
     CleanerDefinition("wechat_cache", "微信缓存", "清理微信 3.x/4.x 的网页、插件、缩略及临时缓存；不删除聊天记录和接收文件", kind="app_cache", warning="建议先退出微信"),
     CleanerDefinition("qq_cache", "QQ 缓存", "清理 QQ NT/经典版临时、网页和天气背景缓存；不删除聊天记录和接收文件", kind="app_cache", warning="建议先退出 QQ"),
     CleanerDefinition("rammap_working_sets", "清空工作集 (-Ew)", "Empty Working Sets：释放所有进程的工作集", kind="rammap", warning="可能使正在运行的程序短暂变慢"),
@@ -572,7 +573,7 @@ def scan_cleaner(key: str, app_cache_roots: dict[str, str] | None = None) -> Cle
     if key in APP_CACHE_KEYS:
         root = (app_cache_roots or {}).get(key, "")
         return _scan_app_cache(key, definition.name, root)
-    if key in {"recycle_bin", "cleanmgr_99"} or key in RAMMAP_FLAGS:
+    if key in {"recycle_bin", "cleanmgr_99", "disable_hibernation"} or key in RAMMAP_FLAGS:
         result.message = "系统项无法预估大小"
         return result
     root, age = _paths()[key]
@@ -668,6 +669,28 @@ def _run_cleanmgr(hide_windows: bool = True) -> CleanResult:
     return result
 
 
+def _disable_hibernation(hide_windows: bool = True) -> CleanResult:
+    result = CleanResult(name="关闭 Windows 休眠")
+    if not is_admin():
+        result.errors.append("关闭 Windows 休眠需要管理员权限，请以管理员身份运行 AutoClean")
+        return result
+    executable = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "powercfg.exe"
+    command = [str(executable), "/h", "off"]
+    try:
+        completed = (
+            _run_on_hidden_desktop(command, timeout=120) if hide_windows
+            else subprocess.run(command, check=False, timeout=120)
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        result.errors.append(str(exc))
+    else:
+        if completed.returncode:
+            result.errors.append(f"powercfg 退出代码 {completed.returncode}")
+        else:
+            result.message = "Windows 休眠已关闭，快速启动和混合睡眠已停用"
+    return result
+
+
 def _run_rammap(key: str, hide_windows: bool = True) -> CleanResult:
     definition = next(item for item in CLEANERS if item.key == key)
     result = CleanResult(name=definition.name)
@@ -708,6 +731,8 @@ def clean_cleaner(
         return _empty_recycle_bin()
     if key == "cleanmgr_99":
         return _run_cleanmgr(hide_windows)
+    if key == "disable_hibernation":
+        return _disable_hibernation(hide_windows)
     if key == "thumbnail_cache":
         return _clean_thumbnail_cache()
     if key == "recent_items":

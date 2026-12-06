@@ -18,6 +18,8 @@ from autoclean.cleaners import CleanResult
 @contextmanager
 def isolated_app(module=ui):
     config = deepcopy(DEFAULT_CONFIG)
+    # Preview only: keep normal UI tests idle instead of starting a cleanup.
+    config["settings"]["clean_on_startup"] = False
 
     def scan(key, roots):
         sleep(.35)

@@ -15,6 +15,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "thumbnail_cache": False,
         "recent_items": False,
         "cleanmgr_99": True,
+        "disable_hibernation": True,
         "rammap_working_sets": False,
         "rammap_system_working_sets": False,
         "rammap_modified_page_list": False,
@@ -34,6 +35,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "settings": {
         "start_with_windows": False,
         "start_minimized": False,
+        "clean_on_startup": True,
         "hide_on_close": True,
         "hide_cleanup_windows": True,
         "boostnet_cleanup_enabled": False,

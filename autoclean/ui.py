@@ -123,6 +123,14 @@ class AutoCleanApp:
         root.after(1500, self._scheduler_tick)
         if start_hidden or bool(self.config["settings"].get("start_minimized", False)):
             root.after(50, root.withdraw)
+        root.after(100, self._clean_on_startup)
+
+    def _clean_on_startup(self) -> None:
+        if self.exiting or not self.config["settings"].get("clean_on_startup", True):
+            return
+        keys = self._selected()
+        if keys:
+            self._start_clean(keys, False)
 
     def _styles(self) -> None:
         p = DARK
@@ -318,6 +326,10 @@ class AutoCleanApp:
         self.motion_preference_label.grid(row=3, column=1, sticky="w")
         self._update_motion_preference()
         self._tooltips.bind(animations, "同时遵循 Windows 的客户区动画设置。关闭后仍显示静态操作状态。")
+        self.clean_on_startup_var = tk.BooleanVar(value=bool(self.config["settings"].get("clean_on_startup", True)))
+        clean_on_startup = ttk.Checkbutton(options, text="启动时自动清理一次", variable=self.clean_on_startup_var, command=self._save_settings)
+        clean_on_startup.grid(row=4, column=0, columnspan=2, sticky="w")
+        self._tooltips.bind(clean_on_startup, "每次启动 AutoClean 后按已勾选项目清理一次，后台启动也执行；从托盘恢复窗口不会重复，无勾选项目时跳过。")
 
     def _build_log_tab(self, page: ttk.Frame) -> None:
         log_header = ttk.Frame(page, style="Card.TFrame")
@@ -514,6 +526,7 @@ class AutoCleanApp:
 
     def _save_settings(self) -> None:
         self.config["settings"]["start_minimized"] = self.start_minimized_var.get()
+        self.config["settings"]["clean_on_startup"] = self.clean_on_startup_var.get()
         self.config["settings"]["hide_on_close"] = self.hide_var.get()
         self.config["settings"]["hide_cleanup_windows"] = self.hide_cleanup_windows_var.get()
         self.config["settings"]["animations_enabled"] = self.animations_var.get()

@@ -64,6 +64,7 @@ class AppTests(unittest.TestCase):
         app = AutoCleanApp.__new__(AutoCleanApp)
         app.config = json.loads(json.dumps(DEFAULT_CONFIG))
         app.start_minimized_var = tk.BooleanVar(interpreter, False)
+        app.clean_on_startup_var = tk.BooleanVar(interpreter, True)
         app.hide_var = tk.BooleanVar(interpreter, True)
         app.hide_cleanup_windows_var = tk.BooleanVar(interpreter, False)
         app.animations_var = tk.BooleanVar(interpreter, True)
