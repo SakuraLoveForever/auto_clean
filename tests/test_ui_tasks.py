@@ -21,6 +21,24 @@ def until(root, predicate):
 
 
 class UITaskTests(unittest.TestCase):
+    def test_incoming_log_preserves_reading_position_and_follows_tail(self):
+        with isolated_app() as (root, app):
+            app._log("示例初始化")
+            # Select the log page without running or scanning any cleaner.
+            app.clean_notebook.select(app.clean_notebook.tabs()[-1])
+            for index in range(45):
+                app._log(f"示例记录 {index}")
+            root.update()
+            app.log_text.yview_moveto(0.0)
+            app._log("一条后台消息")
+            root.update()
+            self.assertAlmostEqual(app.log_text.yview()[0], 0.0)
+
+            app.log_text.see("end")
+            app._log("另一条后台消息")
+            root.update()
+            self.assertAlmostEqual(app.log_text.yview()[1], 1.0)
+
     def test_worker_uses_main_thread_snapshot_and_only_main_thread_touches_tk(self):
         owner = threading.get_ident()
         entered, release = threading.Event(), threading.Event()

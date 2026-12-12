@@ -507,9 +507,11 @@ class AutoCleanApp:
     def _log(self, text: str) -> None:
         timestamp = datetime.now()
         line = f"[{timestamp:%H:%M:%S}] {text}"
+        follow_tail = self.log_text.yview()[1] >= 0.995
         self.log_text.configure(state="normal")
         self.log_text.insert("end", line + "\n")
-        self.log_text.see("end")
+        if follow_tail:
+            self.log_text.see("end")
         self.log_text.configure(state="disabled")
         try:
             append_log(text, now=timestamp)
