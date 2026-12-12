@@ -53,6 +53,17 @@ RAMMap 清理需要以管理员身份运行 AutoClean。AutoClean 会自动使�
 
 如果数据目录不在默认位置，可先打开微信或 QQ，再点击对应的“进程检测”。程序只搜索进程目录、有限层级的上级目录和附近的标准数据目录；仍未找到时可点击“选择…”指定 `xwechat_files`、`WeChat Files`、`Tencent Files`、`nt_qq` 或 `QQNT` 目录。
 
+## 开发与架构
+
+项目保留 Python/Tkinter 与原有配置格式，按界面、后台任务、结果呈现和清理实现分层，不增加运行依赖。清理目录与默认选择统一定义；扫描和删除共用路径保护。模块职责、线程规则、扩展步骤和复用取舍见[架构文档](docs/architecture.md)。
+
+```powershell
+python -m unittest discover -s tests
+python -m compileall -q app.py autoclean tests tools
+```
+
+测试使用隔离配置、临时目录和模拟清理动作，不执行用户配置所选的真实清理。
+
 ## 构建
 
 在 PowerShell 中运行：

@@ -6,24 +6,11 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
+from .cleaning.catalog import DEFAULT_CLEANER_SELECTION
+
 
 DEFAULT_CONFIG: dict[str, Any] = {
-    "cleaners": {
-        "user_temp": True,
-        "windows_temp": False,
-        "recycle_bin": False,
-        "thumbnail_cache": False,
-        "recent_items": False,
-        "cleanmgr_99": True,
-        "disable_hibernation": True,
-        "rammap_working_sets": False,
-        "rammap_system_working_sets": False,
-        "rammap_modified_page_list": False,
-        "rammap_standby_list": False,
-        "rammap_priority0_standby": False,
-        "wechat_cache": False,
-        "qq_cache": False,
-    },
+    "cleaners": dict(DEFAULT_CLEANER_SELECTION),
     "app_cache": {"wechat_root": "", "qq_root": ""},
     "schedule": {
         "enabled": False,

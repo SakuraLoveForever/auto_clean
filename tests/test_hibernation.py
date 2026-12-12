@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 from autoclean.cleaners import CLEANERS, clean_cleaner, scan_cleaner
 from autoclean.config import DEFAULT_CONFIG, load_config, save_config
 from autoclean.ui import AutoCleanApp
+from autoclean.tasks import CleanupTasks
 
 
 KEY = "disable_hibernation"
@@ -49,8 +50,8 @@ class HibernationCleanerTests(unittest.TestCase):
             app._build_disk_tab(MagicMock())
         self.assertIn(item, [call.args[1] for call in app._add_cleaner.call_args_list])
 
-    @patch("autoclean.cleaners.subprocess.run")
-    @patch("autoclean.cleaners._run_on_hidden_desktop")
+    @patch("autoclean.cleaning.windows.subprocess.run")
+    @patch("autoclean.cleaning.windows._run_on_hidden_desktop")
     def test_scan_never_executes_powercfg(self, hidden_run, run):
         result = scan_cleaner(KEY)
         self.assertEqual(result.message, "系统项无法预估大小")
@@ -58,9 +59,9 @@ class HibernationCleanerTests(unittest.TestCase):
         hidden_run.assert_not_called()
         run.assert_not_called()
 
-    @patch("autoclean.cleaners.is_admin", return_value=True)
-    @patch("autoclean.cleaners.subprocess.run")
-    @patch("autoclean.cleaners._run_on_hidden_desktop")
+    @patch("autoclean.cleaning.windows.is_admin", return_value=True)
+    @patch("autoclean.cleaning.windows.subprocess.run")
+    @patch("autoclean.cleaning.windows._run_on_hidden_desktop")
     def test_action_uses_exact_command_and_existing_window_setting(self, hidden_run, run, _admin):
         hidden_run.return_value.returncode = run.return_value.returncode = 0
         command = [str(Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "powercfg.exe"), "/h", "off"]
@@ -78,9 +79,9 @@ class HibernationCleanerTests(unittest.TestCase):
                     run.assert_called_once_with(command, check=False, timeout=120)
                     hidden_run.assert_not_called()
 
-    @patch("autoclean.cleaners.is_admin", return_value=False)
-    @patch("autoclean.cleaners.subprocess.run")
-    @patch("autoclean.cleaners._run_on_hidden_desktop")
+    @patch("autoclean.cleaning.windows.is_admin", return_value=False)
+    @patch("autoclean.cleaning.windows.subprocess.run")
+    @patch("autoclean.cleaning.windows._run_on_hidden_desktop")
     def test_missing_admin_permission_is_reported_without_launch(self, hidden_run, run, _admin):
         result = clean_cleaner(KEY)
         self.assertTrue(result.errors)
@@ -89,16 +90,16 @@ class HibernationCleanerTests(unittest.TestCase):
         hidden_run.assert_not_called()
         run.assert_not_called()
 
-    @patch("autoclean.cleaners.is_admin", return_value=True)
-    @patch("autoclean.cleaners._run_on_hidden_desktop")
+    @patch("autoclean.cleaning.windows.is_admin", return_value=True)
+    @patch("autoclean.cleaning.windows._run_on_hidden_desktop")
     def test_failed_exit_is_reported_not_success(self, run, _admin):
         run.return_value.returncode = 5
         result = clean_cleaner(KEY)
         self.assertIn("5", result.errors[0])
         self.assertFalse(result.message)
 
-    @patch("autoclean.cleaners.is_admin", return_value=True)
-    @patch("autoclean.cleaners._run_on_hidden_desktop")
+    @patch("autoclean.cleaning.windows.is_admin", return_value=True)
+    @patch("autoclean.cleaning.windows._run_on_hidden_desktop")
     def test_launch_and_timeout_errors_are_reported(self, run, _admin):
         for failure in (OSError("launch failed"), subprocess.TimeoutExpired("powercfg.exe", 120)):
             with self.subTest(failure=failure):
@@ -107,14 +108,15 @@ class HibernationCleanerTests(unittest.TestCase):
                 self.assertTrue(result.errors)
                 self.assertFalse(result.message)
 
-    @patch("autoclean.cleaners.is_admin", return_value=True)
-    @patch("autoclean.cleaners._run_on_hidden_desktop")
+    @patch("autoclean.cleaning.windows.is_admin", return_value=True)
+    @patch("autoclean.cleaning.windows._run_on_hidden_desktop")
     def test_manual_and_scheduled_entry_points_run_selected_action(self, run, _admin):
         run.return_value.returncode = 0
         app = AutoCleanApp.__new__(AutoCleanApp)
         app.root = MagicMock()
         app.busy = False
         app.exiting = False
+        app.tasks = CleanupTasks()
         app._set_busy = MagicMock()
         app._log = MagicMock()
         app._selected = MagicMock(return_value=[KEY])
@@ -124,10 +126,11 @@ class HibernationCleanerTests(unittest.TestCase):
         app._update_next_run = MagicMock()
         app.config = deepcopy(DEFAULT_CONFIG)
         app.config["schedule"]["enabled"] = True
-        with patch("autoclean.ui.threading.Thread") as thread, patch("autoclean.ui.is_due", return_value=True):
+        with patch("autoclean.tasks.Thread") as thread, patch("autoclean.ui.is_due", return_value=True):
             thread.side_effect = lambda **kwargs: MagicMock(start=kwargs["target"])
             app.clean_now()
             self.assertEqual(run.call_count, 1)
+            self.assertEqual(list(app.tasks.drain())[-1].action, "done")
             app._scheduler_tick()
             self.assertEqual(run.call_count, 2)
         app._log.assert_any_call("手动清理开始。")

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import threading
 import tkinter as tk
 import os
 import subprocess
@@ -9,94 +8,34 @@ from tkinter import filedialog, messagebox, ttk
 from typing import Any
 
 import pystray
-from PIL import Image, ImageDraw, ImageTk
+from PIL import Image, ImageDraw
 
-from .boostnet_cleanup import CleanupResult as BoostNetCleanupResult, clean_stalled_duplicates
-from .cleaners import CLEANERS, RAMMAP_MISSING_MESSAGE, CleanerDefinition, CleanResult, detect_running_app_root, find_rammap, format_bytes, is_admin, run_selected, scan_cleaner, validate_app_cache_root
+from .boostnet_cleanup import CleanupResult as BoostNetCleanupResult
+from .cleaners import CLEANERS, RAMMAP_MISSING_MESSAGE, CleanerDefinition, CleanResult, detect_running_app_root, find_rammap, is_admin, validate_app_cache_root
 from .config import load_config, save_config
 from .motion import Motion, blend, system_animations_enabled
 from .logfile import append_log, ensure_log_file, log_path
 from .scheduler import is_due, next_run, parse_time
 from .startup import is_startup_enabled, launch_cleanmgr_settings, set_startup
+from .reporting import boostnet_lines, clean_report, scan_report
+from .tasks import CleanupTasks
+from .view import BLUE, BLUE_DARK, DARK, Tooltips, ViewStyle
 
-BLUE, BLUE_DARK = "#2563eb", "#1d4ed8"
-DARK = {"bg": "#111827", "card": "#1f2937", "text": "#f3f4f6", "muted": "#9ca3af", "border": "#374151", "field": "#111827", "button": "#263b65", "small": "#374151"}
 APP_CACHE_SCOPE = "仅清理可重建的缓存和临时文件。聊天数据库、接收文件、图片和视频原件会保留。运行中的应用可能锁定缓存。"
 
 
-class _Tooltips:
-    def __init__(self, root: tk.Tk) -> None:
-        self.root = root
-        self._pending: str | None = None
-        self._popup: tk.Toplevel | None = None
-        for event in ("<ButtonPress>", "<Escape>", "<<NotebookTabChanged>>"):
-            root.bind(event, self.hide, add="+")
-        for event in ("<Unmap>", "<Destroy>"):
-            root.bind(event, self._window_hidden, add="+")
-
-    def bind(self, widget: tk.Widget, text: str) -> None:
-        widget.bind("<Enter>", lambda _: self._schedule(widget, text), add="+")
-        for event in ("<Leave>", "<ButtonPress>"):
-            widget.bind(event, self.hide, add="+")
-
-    def _schedule(self, widget: tk.Widget, text: str) -> None:
-        self.hide()
-        self._pending = self.root.after(450, self._show, widget, text)
-
-    def hide(self, _event: tk.Event | None = None) -> None:
-        if self._pending is not None:
-            self.root.after_cancel(self._pending)
-            self._pending = None
-        if self._popup is not None:
-            if self._popup.winfo_exists():
-                self._popup.destroy()
-            self._popup = None
-
-    def _window_hidden(self, event: tk.Event) -> None:
-        if event.widget is self.root:
-            self.hide()
-
-    def _show(self, widget: tk.Widget, text: str) -> None:
-        self._pending = None
-        if not widget.winfo_ismapped():
-            return
-        popup = tk.Toplevel(self.root)
-        self._popup = popup
-        popup.withdraw()
-        popup.overrideredirect(True)
-        popup.transient(self.root)
-        tk.Label(
-            popup, text=text, justify="left", font=("Microsoft YaHei UI", 9),
-            bg=DARK["card"], fg=DARK["text"], highlightbackground=DARK["muted"],
-            highlightthickness=1, padx=8, pady=5,
-            wraplength=min(self.root.winfo_pixels("3.5i"), self.root.winfo_width() - 24),
-        ).pack()
-        popup.update_idletasks()
-
-        left = self.root.winfo_rootx()
-        right = left + self.root.winfo_width()
-        bottom = self.root.winfo_rooty() + self.root.winfo_height()
-        screen_top = self.root.winfo_vrooty()
-        screen_bottom = screen_top + self.root.winfo_vrootheight()
-        height = popup.winfo_reqheight()
-        x = max(left, min(widget.winfo_rootx(), right - popup.winfo_reqwidth()))
-        y = widget.winfo_rooty() + widget.winfo_height() + 4
-        above = widget.winfo_rooty() - height - 4
-        if y + height > bottom and above >= screen_top:
-            y = above
-        y = max(screen_top, min(y, screen_bottom - height))
-        popup.geometry(f"+{x}+{y}")
-        popup.deiconify()
-
-
 class AutoCleanApp:
-    def __init__(self, root: tk.Tk, start_hidden: bool = False) -> None:
+    def __init__(self, root: tk.Tk, start_hidden: bool = False, *, tasks: CleanupTasks | None = None) -> None:
         self.root = root
         self.config = load_config()
         self.clean_vars: dict[str, tk.BooleanVar] = {}
         self.busy = False
         self.exiting = False
-        self._boostnet_check: threading.Event | None = None
+        self.tasks = tasks if tasks is not None else CleanupTasks()
+        self._message_job = None
+        self._scheduler_job = None
+        self._startup_job = None
+        self._hide_job = None
         self.tray_icon: pystray.Icon | None = None
         root.title("AutoClean - 定时自动清理")
         root.configure(bg=DARK["bg"])
@@ -120,12 +59,14 @@ class AutoCleanApp:
         self._log("AutoClean 已启动，配置已载入。")
         rammap = find_rammap()
         self._log(f"RAMMap 程序：{rammap}" if rammap else RAMMAP_MISSING_MESSAGE)
-        root.after(1500, self._scheduler_tick)
+        self._message_job = root.after(50, self._dispatch_messages)
+        self._scheduler_job = root.after(1500, self._scheduler_tick)
         if start_hidden or bool(self.config["settings"].get("start_minimized", False)):
-            root.after(50, root.withdraw)
-        root.after(100, self._clean_on_startup)
+            self._hide_job = root.after(50, root.withdraw)
+        self._startup_job = root.after(100, self._clean_on_startup)
 
     def _clean_on_startup(self) -> None:
+        self._startup_job = None
         if self.exiting or not self.config["settings"].get("clean_on_startup", True):
             return
         keys = self._selected()
@@ -133,62 +74,10 @@ class AutoCleanApp:
             self._start_clean(keys, False)
 
     def _styles(self) -> None:
-        p = DARK
-        s = ttk.Style(self.root)
-        s.theme_use("clam")
-        s.configure("TFrame", background=p["bg"])
-        s.configure("Card.TFrame", background=p["card"])
-        s.configure("TLabel", background=p["bg"], foreground=p["text"], font=("Microsoft YaHei UI", 9))
-        s.configure("Card.TLabel", background=p["card"], foreground=p["text"], font=("Microsoft YaHei UI", 9))
-        s.configure("Muted.Card.TLabel", background=p["card"], foreground=p["muted"], font=("Microsoft YaHei UI", 8))
-        s.configure("Muted.TLabel", foreground=p["muted"], font=("Microsoft YaHei UI", 8))
-        s.configure("Section.Card.TLabel", background=p["card"], foreground=p["text"], font=("Microsoft YaHei UI", 11, "bold"))
-        for name in ("TCheckbutton", "TRadiobutton"):
-            s.configure(name, background=p["card"], foreground=p["text"], font=("Microsoft YaHei UI", 9), padding=(2, 0))
-            s.map(name, background=[("active", p["card"])], foreground=[("active", p["text"])])
-        self._install_checkbox_indicator(s)
-        s.configure("TEntry", fieldbackground=p["field"], foreground=p["text"], insertcolor=p["text"], bordercolor=p["border"], lightcolor=p["border"])
-        s.configure("TSpinbox", fieldbackground=p["field"], background=p["small"], foreground=p["text"], arrowcolor=p["text"], bordercolor=p["border"], lightcolor=p["border"])
-        s.configure("TSeparator", background=p["border"])
-        s.configure("TNotebook", background=p["card"], bordercolor=p["border"], lightcolor=p["border"], darkcolor=p["border"], borderwidth=0)
-        s.configure("TNotebook.Tab", background=p["small"], foreground=p["text"], bordercolor=p["border"], lightcolor=p["border"], darkcolor=p["border"], padding=(8, 4), font=("Microsoft YaHei UI", 9))
-        s.map("TNotebook.Tab", background=[("selected", BLUE)], foreground=[("selected", "white")], lightcolor=[("selected", BLUE)])
-        s.configure("Primary.TButton", background=BLUE, foreground="white", padding=(10, 5), font=("Microsoft YaHei UI", 9, "bold"), borderwidth=0, width=0)
-        s.map("Primary.TButton", background=[("disabled", p["small"]), ("active", BLUE_DARK)], foreground=[("disabled", p["muted"])])
-        s.configure("Secondary.TButton", background=p["button"], foreground="#93b4ff", padding=(10, 5), font=("Microsoft YaHei UI", 9), borderwidth=0, width=0)
-        s.map("Secondary.TButton", background=[("disabled", p["small"]), ("active", BLUE_DARK)], foreground=[("disabled", p["muted"]), ("active", "white")])
-        s.configure("Small.TButton", background=p["small"], foreground=p["text"], padding=(6, 3), font=("Microsoft YaHei UI", 8), borderwidth=0, width=0)
-        s.map("Small.TButton", background=[("active", p["button"])])
-        s.configure("TScrollbar", background=p["small"], troughcolor=p["field"], bordercolor=p["border"], arrowcolor=p["muted"], lightcolor=p["small"], darkcolor=p["small"])
-        s.map("TScrollbar", background=[("disabled", p["field"]), ("active", p["button"])])
-        s.configure("TProgressbar", troughcolor=p["border"], background=BLUE, bordercolor=p["border"], lightcolor=BLUE, darkcolor=BLUE, thickness=5)
-
-    def _install_checkbox_indicator(self, style: ttk.Style) -> None:
-        """Use a filled blue box with a white tick instead of the theme's X mark."""
-        unchecked = Image.new("RGBA", (18, 18), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(unchecked)
-        draw.rounded_rectangle((1, 1, 16, 16), radius=4, fill=DARK["card"], outline=DARK["muted"], width=1)
-        checked = Image.new("RGBA", (18, 18), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(checked)
-        draw.rounded_rectangle((1, 1, 16, 16), radius=4, fill=BLUE, outline=BLUE, width=1)
-        draw.line(((4, 9), (8, 13), (14, 5)), fill="white", width=3, joint="curve")
-        unchecked_image = ImageTk.PhotoImage(unchecked, master=self.root)
-        checked_image = ImageTk.PhotoImage(checked, master=self.root)
-        self._check_images = (unchecked_image, checked_image)
-        element = "AutoClean.indicator"
-        style.element_create(element, "image", unchecked_image, ("selected", checked_image))
-        style.layout(
-            "TCheckbutton",
-            [("Checkbutton.padding", {"sticky": "nswe", "children": [
-                (element, {"side": "left", "sticky": ""}),
-                ("Checkbutton.focus", {"side": "left", "sticky": "w", "children": [
-                    ("Checkbutton.label", {"sticky": "nswe"})
-                ]}),
-            ]})],
-        )
+        self._view_style = ViewStyle(self.root)
 
     def _build_ui(self) -> None:
-        self._tooltips = _Tooltips(self.root)
+        self._tooltips = Tooltips(self.root)
         outer = ttk.Frame(self.root, padding=6)
         outer.pack(fill="both", expand=True)
         actions = ttk.Frame(outer)
@@ -542,8 +431,8 @@ class AutoCleanApp:
     def _save_boostnet_setting(self) -> None:
         boostnet_enabled = self.boostnet_cleanup_var.get()
         self.config["settings"]["boostnet_cleanup_enabled"] = boostnet_enabled
-        if not boostnet_enabled and self._boostnet_check is not None:
-            self._boostnet_check.set()
+        if not boostnet_enabled:
+            self.tasks.cancel_boostnet()
         save_config(self.config)
 
     def _sync_startup(self) -> None:
@@ -644,22 +533,20 @@ class AutoCleanApp:
             messagebox.showerror("无法打开日志位置", f"日志文件：{log_path()}\n\n{exc}")
 
     def scan_selected(self) -> None:
+        if self.exiting or self.busy:
+            return
         keys = self._selected()
         if not keys:
             messagebox.showinfo("没有清理项目", "请至少勾选一个清理项目。")
             return
-        self._set_busy(True, "正在扫描…")
-        def worker() -> None:
-            roots = self._app_cache_roots()
-            results = [scan_cleaner(key, roots) for key in keys]
-            self.root.after(0, lambda: self._scan_done(results))
-        threading.Thread(target=worker, name="AutoCleanScan", daemon=True).start()
+        if self.tasks.start("scan", keys, self._app_cache_roots()):
+            self._set_busy(True, "正在扫描…")
 
     def _scan_done(self, results: list[CleanResult]) -> None:
-        files, size = sum(x.files for x in results), sum(x.bytes_freed for x in results)
-        self._set_busy(False, f"扫描完成：{files} 个文件，约 {format_bytes(size)}")
-        for item in results:
-            self._log(f"扫描 {item.name}：{item.message or f'{item.files} 个文件，约 {format_bytes(item.bytes_freed)}'}")
+        report = scan_report(results)
+        self._set_busy(False, report.status)
+        for line in report.lines:
+            self._log(line)
 
     def clean_now(self) -> None:
         keys = self._selected()
@@ -669,72 +556,61 @@ class AutoCleanApp:
         self._start_clean(keys, False)
 
     def _start_clean(self, keys: list[str], scheduled: bool) -> None:
-        if self.busy:
+        if self.exiting or self.busy:
+            return
+        if not self.tasks.start("clean", keys, self._app_cache_roots(), hide_windows=self.hide_cleanup_windows_var.get()):
             return
         self._set_busy(True, "正在清理…")
         self._log("定时清理开始。" if scheduled else "手动清理开始。")
-        app_cache_roots = self._app_cache_roots()
-        hide_windows = self.hide_cleanup_windows_var.get()
-        def progress(text: str) -> None:
-            self.root.after(0, lambda: self.status_label.configure(text=text))
-        def worker() -> None:
-            results = run_selected(keys, progress, app_cache_roots, hide_windows=hide_windows)
-            self.root.after(0, lambda: self._clean_done(results))
-        threading.Thread(target=worker, name="AutoCleanWorker", daemon=True).start()
 
     def _clean_done(self, results: list[CleanResult]) -> None:
-        files, size = sum(x.files for x in results), sum(x.bytes_freed for x in results)
-        unprocessed = sum(x.skipped if x.skipped else len(x.errors) for x in results)
-        for item in results:
-            detail = item.message or f"删除 {item.files} 个文件，释放 {format_bytes(item.bytes_freed)}"
-            if item.skipped:
-                detail += f"，跳过 {item.skipped} 项"
-            if item.errors:
-                detail += f"，{len(item.errors)} 个错误"
-            self._log(f"{item.name}：{detail}")
-            if item.unprocessed:
-                self._log("  未能处理的项目：")
-                for description in item.unprocessed:
-                    self._log(f"    └ {description}")
-                omitted = item.skipped - len(item.unprocessed)
-                if omitted > 0:
-                    self._log(f"    └ 另有 {omitted} 项未展开（详细记录上限为 {len(item.unprocessed)} 项）")
-            elif item.errors:
-                for error in item.errors:
-                    self._log(f"  └ 未能处理：{error}")
-        summary = f"清理完成：删除 {files} 个文件，释放 {format_bytes(size)}"
-        if unprocessed:
-            summary += f"，{unprocessed} 个项目未能处理（原因见日志）"
-        self._set_busy(False, summary)
-        self._log(summary)
+        report = clean_report(results)
+        for line in report.lines:
+            self._log(line)
+        self._set_busy(False, report.status)
         self.config["schedule"]["last_run"] = datetime.now().isoformat(timespec="seconds")
-        save_config(self.config)
+        try:
+            save_config(self.config)
+        except OSError as exc:
+            self._log(f"保存最近清理时间失败：{exc}")
         self._update_next_run()
 
     def _start_boostnet_check(self) -> None:
-        if self._boostnet_check is not None or self.config["settings"].get("boostnet_cleanup_enabled") is not True:
-            return
-        cancel = threading.Event()
-        self._boostnet_check = cancel
-
-        def worker() -> None:
-            result = clean_stalled_duplicates(cancel)
-            if not self.exiting:
-                try:
-                    self.root.after(0, self._boostnet_check_done, result)
-                except (RuntimeError, tk.TclError):
-                    pass
-
-        threading.Thread(target=worker, name="AutoCleanBoostNet", daemon=True).start()
+        self.tasks.start_boostnet(self.config["settings"].get("boostnet_cleanup_enabled") is True)
 
     def _boostnet_check_done(self, result: BoostNetCleanupResult) -> None:
-        self._boostnet_check = None
-        for pid in result.stopped:
-            self._log(f"已结束 BoostNet 异常副本 PID {pid}。")
-        for error in result.errors:
-            self._log(f"BoostNet 异常副本清理：{error}")
+        for line in boostnet_lines(result):
+            self._log(line)
+
+    def _dispatch_messages(self) -> None:
+        self._message_job = None
+        if self.exiting:
+            return
+        try:
+            for message in self.tasks.drain():
+                if message.kind == "command":
+                    {"show": self.show_window, "clean": self.clean_now, "exit": self.exit_app}[message.action]()
+                elif message.action == "progress":
+                    self.status_label.configure(text=message.value)
+                elif message.action == "error":
+                    label = {"scan": "扫描", "clean": "清理", "boostnet": "BoostNet 异常副本清理"}[message.kind]
+                    text = f"{label}失败：{message.value}"
+                    if message.kind != "boostnet":
+                        self._set_busy(False, text)
+                    self._log(text)
+                elif message.kind == "scan":
+                    self._scan_done(message.value)
+                elif message.kind == "clean":
+                    self._clean_done(message.value)
+                else:
+                    self._boostnet_check_done(message.value)
+        finally:
+            # A failed view callback must not disable the tray/message pump.
+            if not self.exiting:
+                self._message_job = self.root.after(50, self._dispatch_messages)
 
     def _scheduler_tick(self) -> None:
+        self._scheduler_job = None
         if self.exiting:
             return
         self._start_boostnet_check()
@@ -746,7 +622,7 @@ class AutoCleanApp:
         if due and not self.busy and self._selected():
             self._start_clean(self._selected(), True)
         self._update_next_run()
-        self.root.after(30_000, self._scheduler_tick)
+        self._scheduler_job = self.root.after(30_000, self._scheduler_tick)
 
     def _configure_cleanmgr(self) -> None:
         try:
@@ -767,10 +643,10 @@ class AutoCleanApp:
 
     def _create_tray(self) -> None:
         menu = pystray.Menu(
-            pystray.MenuItem("打开 AutoClean", lambda *_: self.root.after(0, self.show_window), default=True),
-            pystray.MenuItem("立即清理", lambda *_: self.root.after(0, self.clean_now)),
+            pystray.MenuItem("打开 AutoClean", lambda *_: self.tasks.post_command("show"), default=True),
+            pystray.MenuItem("立即清理", lambda *_: self.tasks.post_command("clean")),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem("退出", lambda *_: self.root.after(0, self.exit_app)),
+            pystray.MenuItem("退出", lambda *_: self.tasks.post_command("exit")),
         )
         self.tray_icon = pystray.Icon("AutoClean", self._tray_image(), "AutoClean 定时清理", menu)
         self.tray_icon.run_detached()
@@ -793,10 +669,15 @@ class AutoCleanApp:
             self.exit_app()
 
     def exit_app(self) -> None:
+        if self.exiting:
+            return
         self.exiting = True
+        self.tasks.close()
+        for token in (self._message_job, self._scheduler_job, self._startup_job, self._hide_job):
+            if token is not None:
+                self.root.after_cancel(token)
+        self._message_job = self._scheduler_job = self._startup_job = self._hide_job = None
         self.motion.close()
-        if self._boostnet_check is not None:
-            self._boostnet_check.set()
         if self.tray_icon:
             try:
                 self.tray_icon.stop()

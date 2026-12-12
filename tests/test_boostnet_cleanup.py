@@ -9,6 +9,7 @@ from unittest.mock import Mock, call, patch
 from autoclean.boostnet_cleanup import _Observation, _WindowsBoostNet, _clean_stalled_duplicates
 from autoclean.config import load_config, save_config
 from autoclean.ui import AutoCleanApp
+from autoclean.tasks import CleanupTasks
 
 
 PRIMARY = _Observation(100, r"e:\boostnet\boostnet.exe", 1000, 80, 259, 258, 0, True)
@@ -159,25 +160,27 @@ class BoostNetSettingsTests(unittest.TestCase):
         app.exiting = False
         app.busy = True
         app.config = {"schedule": {"enabled": False}, "settings": {"boostnet_cleanup_enabled": True}}
-        app._boostnet_check = None
+        app.tasks = CleanupTasks(boostnet=Mock())
         app.root = Mock()
         app._update_next_run = Mock()
         app._start_clean = Mock()
-        with patch("autoclean.ui.threading.Thread") as thread:
+        with patch("autoclean.tasks.Thread") as thread:
             app._scheduler_tick()
             app._scheduler_tick()
         thread.return_value.start.assert_called_once_with()
-        self.assertIsInstance(app._boostnet_check, threading.Event)
+        self.assertIsInstance(app.tasks.boostnet_cancel, threading.Event)
         app._start_clean.assert_not_called()
         app.root.after.assert_called_with(30_000, app._scheduler_tick)
 
     def test_disabling_setting_cancels_in_progress_sample(self):
         app = AutoCleanApp.__new__(AutoCleanApp)
         app.config = {"settings": {"boostnet_cleanup_enabled": True}}
-        app._boostnet_check = threading.Event()
+        app.tasks = CleanupTasks(boostnet=Mock())
+        with patch("autoclean.tasks.Thread"):
+            app.tasks.start_boostnet(True)
         app.boostnet_cleanup_var = Mock()
         app.boostnet_cleanup_var.get.return_value = False
         with patch("autoclean.ui.save_config"):
             app._save_boostnet_setting()
-        self.assertTrue(app._boostnet_check.is_set())
+        self.assertTrue(app.tasks.boostnet_cancel.is_set())
         self.assertIs(app.config["settings"]["boostnet_cleanup_enabled"], False)
