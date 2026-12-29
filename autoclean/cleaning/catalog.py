@@ -23,6 +23,7 @@ class CleanResult:
     errors: list[str] = field(default_factory=list)
     unprocessed: list[str] = field(default_factory=list)
     message: str = ""
+    cancelled: bool = False
 
 
 MAX_UNPROCESSED_DETAILS = 100

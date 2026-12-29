@@ -45,7 +45,9 @@ Windows Temp 中部分文件可能需要管理员权限，普通权限下无法�
 
 启动清理与“立即清理”共用执行路径：没有勾选项目时静默跳过；完成后同样计入最近清理时间，间隔定时会从本次完成时间继续计算。既有每日/间隔调度逻辑保持不变。“启动时自动清理一次”的选择会保存，旧配置中未包含此设置时默认开启。
 
-RAMMap 清理需要以管理员身份运行 AutoClean。AutoClean 会自动使用同级 `tools` 目录中的 `RAMMap.exe`，也支持 `RAMMap64.exe`。缺少程序或权限不足时会写入日志。直接运行源码时，使用项目根目录下的 `tools`。
+AutoClean 会自动使用同级 `tools` 目录中的 `RAMMap.exe`，也支持 `RAMMap64.exe`。普通权限运行时，先验证 RAMMap 的 Microsoft 签名和程序身份，再由 Windows 为所选 RAMMap 命令请求管理员授权。取消授权后，本批其余 RAMMap 项目跳过，结果写入日志；普通命令错误按项记录并继续执行其他选中项。Windows 授权提示可能在定时清理时出现。直接运行源码时，使用项目根目录下的 `tools`。
+
+更新程序后可用 `AutoClean.exe --background --skip-startup-cleanup` 在后台启动并跳过这一次启动清理，保存的启动清理选项和定时设置继续生效。
 
 “关闭 Windows 休眠”使用 Windows 自带的 `powercfg.exe`，不增加依赖；旧配置未包含此项时也默认勾选。此项需要以管理员身份运行 AutoClean，权限不足时只记录错误，不弹出提权窗口。执行后会释放休眠文件占用，同时停用休眠、快速启动和混合睡眠；取消勾选仅停止后续执行，不会恢复这些功能。如需恢复，可在管理员终端执行 `powercfg /h on`。命令与影响参见[微软文档](https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/powercfg-command-line-options)。
 

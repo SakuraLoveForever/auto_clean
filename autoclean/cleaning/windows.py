@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .catalog import CLEANERS_BY_KEY, RAMMAP_FLAGS, RAMMAP_MISSING_MESSAGE, CleanResult
 from .files import _paths, _path_stats
+from .rammap_elevation import run_elevated_rammap
 
 
 def _hidden_process_options() -> dict[str, object]:
@@ -270,17 +271,22 @@ def _run_rammap(key: str, hide_windows: bool = True) -> CleanResult:
     if executable is None:
         result.errors.append(RAMMAP_MISSING_MESSAGE)
         return result
-    if not is_admin():
-        result.errors.append("RAMMap 命令需要管理员权限，请以管理员身份运行 AutoClean")
-        return result
+    elevated = not is_admin()
     try:
         command = [str(executable), RAMMAP_FLAGS[key]]
-        completed = (
-            _run_on_hidden_desktop(command, timeout=120) if hide_windows
-            else subprocess.run(command, check=False, timeout=120)
-        )
+        if elevated:
+            completed = run_elevated_rammap(executable, RAMMAP_FLAGS[key], hide_windows)
+        else:
+            completed = (
+                _run_on_hidden_desktop(command, timeout=120) if hide_windows
+                else subprocess.run(command, check=False, timeout=120)
+            )
     except (OSError, subprocess.TimeoutExpired) as exc:
-        result.errors.append(str(exc))
+        if getattr(exc, "winerror", None) == 1223:
+            result.cancelled = True
+            result.errors.append("已取消 RAMMap 管理员授权，本次其余 RAMMap 项目已跳过")
+        else:
+            result.errors.append(str(exc))
     else:
         if completed.returncode:
             result.errors.append(f"RAMMap 退出代码 {completed.returncode}")

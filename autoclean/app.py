@@ -57,12 +57,13 @@ def _watch_activation(root: tk.Tk, app: AutoCleanApp, activation_event: object |
 def main() -> None:
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--background", action="store_true")
+    parser.add_argument("--skip-startup-cleanup", action="store_true")
     args, _ = parser.parse_known_args()
     mutex, activation_event = _single_instance()
     if mutex is None:
         return
     root = tk.Tk()
-    app = AutoCleanApp(root, start_hidden=args.background)
+    app = AutoCleanApp(root, start_hidden=args.background, skip_startup_cleanup=args.skip_startup_cleanup)
     root.after(200, lambda: _watch_activation(root, app, activation_event))
     root.mainloop()
     if os.name == "nt":

@@ -25,7 +25,8 @@ APP_CACHE_SCOPE = "仅清理可重建的缓存和临时文件。聊天数据库�
 
 
 class AutoCleanApp:
-    def __init__(self, root: tk.Tk, start_hidden: bool = False, *, tasks: CleanupTasks | None = None) -> None:
+    def __init__(self, root: tk.Tk, start_hidden: bool = False, *, tasks: CleanupTasks | None = None,
+                 skip_startup_cleanup: bool = False) -> None:
         self.root = root
         self.config = load_config()
         self.clean_vars: dict[str, tk.BooleanVar] = {}
@@ -63,7 +64,8 @@ class AutoCleanApp:
         self._scheduler_job = root.after(1500, self._scheduler_tick)
         if start_hidden or bool(self.config["settings"].get("start_minimized", False)):
             self._hide_job = root.after(50, root.withdraw)
-        self._startup_job = root.after(100, self._clean_on_startup)
+        if not skip_startup_cleanup:
+            self._startup_job = root.after(100, self._clean_on_startup)
 
     def _clean_on_startup(self) -> None:
         self._startup_job = None
@@ -157,7 +159,7 @@ class AutoCleanApp:
     def _build_rammap_tab(self, rammap_tab: ttk.Frame) -> None:
         status = RAMMAP_MISSING_MESSAGE
         if find_rammap():
-            status = "RAMMap 已就绪" if is_admin() else "RAMMap 已找到，运行清理需要管理员权限"
+            status = "RAMMap 已就绪" if is_admin() else "RAMMap 已找到，清理时由 Windows 请求管理员授权"
         ttk.Label(rammap_tab, text=status, style="Muted.Card.TLabel").pack(anchor="w", pady=(0, 4))
         for item in (entry for entry in CLEANERS if entry.kind == "rammap"):
             self._add_cleaner(rammap_tab, item)

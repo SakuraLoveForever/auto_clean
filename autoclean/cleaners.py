@@ -63,8 +63,18 @@ def run_selected(
     # Validate the entire selection before executing any destructive action.
     definitions = [CLEANERS_BY_KEY[key] for key in keys]
     results: list[CleanResult] = []
+    rammap_cancelled = False
     for definition in definitions:
         if progress:
             progress(f"正在清理：{definition.name}")
-        results.append(clean_cleaner(definition.key, app_cache_roots, hide_windows=hide_windows))
+        if definition.kind == "rammap" and rammap_cancelled:
+            result = CleanResult(
+                name=definition.name, cancelled=True,
+                errors=["已取消 RAMMap 管理员授权，本次已跳过"],
+            )
+        else:
+            result = clean_cleaner(definition.key, app_cache_roots, hide_windows=hide_windows)
+        if definition.kind == "rammap" and result.cancelled:
+            rammap_cancelled = True
+        results.append(result)
     return results

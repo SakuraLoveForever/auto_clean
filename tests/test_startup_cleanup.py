@@ -1,4 +1,5 @@
 import json
+import sys
 import tempfile
 import unittest
 from contextlib import ExitStack, contextmanager
@@ -8,25 +9,45 @@ from tkinter import ttk
 from unittest.mock import MagicMock, patch
 
 from autoclean import ui
+from autoclean import app as entry
 from autoclean.config import DEFAULT_CONFIG, load_config, save_config
 from tools.preview_motion import isolated_app
 
 
 @contextmanager
-def startup_app(config=None, start_hidden=False):
+def startup_app(config=None, start_hidden=False, skip_startup_cleanup=False):
     """Construct the production startup path without UI or external actions."""
     with ExitStack() as stack:
         stack.enter_context(patch.object(ui, "load_config", return_value=deepcopy(config or DEFAULT_CONFIG)))
         for method in ("_styles", "_build_ui", "_create_tray", "_sync_startup", "_log", "_update_motion_preference"):
             stack.enter_context(patch.object(ui.AutoCleanApp, method))
         root = MagicMock()
-        app = ui.AutoCleanApp(root, start_hidden=start_hidden)
+        app = ui.AutoCleanApp(root, start_hidden=start_hidden, skip_startup_cleanup=skip_startup_cleanup)
         app._selected = MagicMock(return_value=["user_temp", "disable_hibernation"])
         app._start_clean = MagicMock()
         yield root, app
 
 
 class StartupCleanupTests(unittest.TestCase):
+    def test_deployment_argument_reaches_production_constructor(self):
+        with patch.object(sys, "argv", [
+            "AutoClean.exe", "--background", "--skip-startup-cleanup",
+        ]), patch.object(entry, "_single_instance", return_value=(123, None)), \
+             patch.object(entry.tk, "Tk") as root, patch.object(entry, "AutoCleanApp") as app, \
+             patch.object(entry, "_windows_api"):
+            entry.main()
+        app.assert_called_once_with(root.return_value, start_hidden=True, skip_startup_cleanup=True)
+        root.return_value.mainloop.assert_called_once()
+
+    def test_deployment_skip_leaves_saved_setting_and_scheduler_enabled(self):
+        with startup_app(start_hidden=True, skip_startup_cleanup=True) as (root, app):
+            self.assertTrue(app.config["settings"]["clean_on_startup"])
+            self.assertIsNone(app._startup_job)
+            self.assertFalse(any(call.args == (100, app._clean_on_startup) for call in root.after.call_args_list))
+            root.after.assert_any_call(1500, app._scheduler_tick)
+            root.after.assert_any_call(50, root.withdraw)
+            app._start_clean.assert_not_called()
+
     def test_default_and_legacy_config_enable_startup_cleanup(self):
         self.assertIs(DEFAULT_CONFIG["settings"].get("clean_on_startup"), True)
         with tempfile.TemporaryDirectory() as directory:
